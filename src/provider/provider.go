@@ -293,7 +293,7 @@ func ProfileFor(kind PanKind) ClientProfile {
 			},
 			CommonHeaders:    commonHeaders(""),
 			ForbiddenHeaders: map[string]struct{}{},
-			UsePQTransport:   false,
+			UsePQTransport:   true,
 		}
 	}
 }

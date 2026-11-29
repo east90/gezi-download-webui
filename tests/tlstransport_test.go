@@ -4,11 +4,9 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
-	"crypto/x509"
 	"fmt"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
@@ -18,10 +16,10 @@ import (
 	"gezi/provider"
 )
 
-func TestTLSTransportDoAndRangeChunk(t *testing.T) {
+func TestTLSTransportDoRedirectCookiesAndRangeChunk(t *testing.T) {
 	payload := bytes.Repeat([]byte("0123456789ABCDEF"), 1024) // 16 KB
 
-	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv, ln, tr := newMemTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/info":
 			if r.Header.Get("X-Test-Header") != "gezi-ok" {
@@ -33,10 +31,31 @@ func TestTLSTransportDoAndRangeChunk(t *testing.T) {
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"code":0,"ok":true}`))
 
+		case "/login/hop1":
+			// 302 中间跳下发 __pus，验证重定向后不会丢失且下一跳会携带该 Cookie
+			http.SetCookie(w, &http.Cookie{Name: "__pus", Value: "mid_hop_pus"})
+			http.Redirect(w, r, "/login/hop2", http.StatusFound)
+
+		case "/login/hop2":
+			if !strings.Contains(r.Header.Get("Cookie"), "__pus=mid_hop_pus") {
+				http.Error(w, "missing mid-hop cookie on redirect", http.StatusUnauthorized)
+				return
+			}
+			http.SetCookie(w, &http.Cookie{Name: "__puus", Value: "final_hop_puus"})
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"ok":true}`))
+
+		case "/cdn/redirect":
+			http.Redirect(w, r, "/cdn/file.bin", http.StatusFound)
+
 		case "/cdn/file.bin":
 			w.Header().Set("ETag", `"etag-v1"`)
 			w.Header().Set("Last-Modified", "Wed, 21 Oct 2025 07:28:00 GMT")
 			if r.Header.Get("Range") == "bytes=100-599" {
+				if r.Header.Get("User-Agent") == "" || r.Header.Get("Referer") == "" {
+					http.Error(w, "missing UA/Referer after redirect", http.StatusForbidden)
+					return
+				}
 				w.Header().Set("Content-Range", fmt.Sprintf("bytes 100-599/%d", len(payload)))
 				w.WriteHeader(http.StatusPartialContent)
 				_, _ = w.Write(payload[100:600])
@@ -44,35 +63,33 @@ func TestTLSTransportDoAndRangeChunk(t *testing.T) {
 			}
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write(payload)
+
 		case "/cdn/slow":
 			time.Sleep(250 * time.Millisecond)
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte("slow"))
+
 		default:
 			http.NotFound(w, r)
 		}
 	}))
 	defer srv.Close()
+	defer tr.CloseIdleConnections()
 
 	// 1. 严禁跳过证书校验：不信任自签 CA 时必须失败
-	defaultTr := tlstransport.New(tlstransport.Config{Timeout: 5 * time.Second})
-	defer defaultTr.CloseIdleConnections()
-	if _, err := defaultTr.Do(context.Background(), tlstransport.Request{
+	untrustedTr := tlstransport.New(tlstransport.Config{
+		Timeout:     5 * time.Second,
+		DialContext: ln.DialContext,
+	})
+	defer untrustedTr.CloseIdleConnections()
+	if _, err := untrustedTr.Do(context.Background(), tlstransport.Request{
 		Method: http.MethodGet,
 		URL:    srv.URL + "/api/info",
 	}); err == nil {
 		t.Fatalf("transport must reject untrusted self-signed cert")
 	}
 
-	// 2. 注入测试服务 CA 后验证主机名校验（httptest 证书 SAN 不含 localhost）
-	pool := x509.NewCertPool()
-	pool.AddCert(srv.Certificate())
-	tr := tlstransport.New(tlstransport.Config{
-		Timeout: 5 * time.Second,
-		RootCAs: pool,
-	})
-	defer tr.CloseIdleConnections()
-
+	// 2. 信任 CA 但主机名不匹配（httptest 证书 SAN 不含 localhost）必须失败
 	wrongHostURL := strings.Replace(srv.URL, "127.0.0.1", "localhost", 1) + "/api/info"
 	if _, err := tr.Do(context.Background(), tlstransport.Request{
 		Method: http.MethodGet,
@@ -97,9 +114,44 @@ func TestTLSTransportDoAndRangeChunk(t *testing.T) {
 		t.Fatalf("expected 2 cookies, got %+v", resp.Cookies)
 	}
 
-	// 4. 验证流式 Range 下载 OpenChunk（含首字节 Timeout 参数与完整流读取）
+	// 4. 验证 DisableRedirect=true 单跳返回 302 与该跳 Set-Cookie
+	noRedirResp, err := tr.Do(context.Background(), tlstransport.Request{
+		Method:          http.MethodGet,
+		URL:             srv.URL + "/login/hop1",
+		DisableRedirect: true,
+	})
+	if err != nil {
+		t.Fatalf("DisableRedirect Do failed: %v", err)
+	}
+	if noRedirResp.StatusCode != http.StatusFound || noRedirResp.Headers.Get("Location") != "/login/hop2" {
+		t.Fatalf("DisableRedirect unexpected status=%d loc=%q", noRedirResp.StatusCode, noRedirResp.Headers.Get("Location"))
+	}
+	if len(noRedirResp.Cookies) != 1 || noRedirResp.Cookies[0].Name != "__pus" {
+		t.Fatalf("DisableRedirect missing __pus cookie: %+v", noRedirResp.Cookies)
+	}
+
+	// 5. 验证自动跟随 302 重定向：中间跳 __pus 透传给下一跳，且最终汇总 __pus + __puus 两枚 Cookie
+	redirResp, err := tr.Do(context.Background(), tlstransport.Request{
+		Method: http.MethodGet,
+		URL:    srv.URL + "/login/hop1",
+	})
+	if err != nil {
+		t.Fatalf("Redirect Do failed: %v", err)
+	}
+	if redirResp.StatusCode != http.StatusOK {
+		t.Fatalf("Redirect Do status = %d, want 200", redirResp.StatusCode)
+	}
+	gotCookies := map[string]string{}
+	for _, c := range redirResp.Cookies {
+		gotCookies[c.Name] = c.Value
+	}
+	if gotCookies["__pus"] != "mid_hop_pus" || gotCookies["__puus"] != "final_hop_puus" {
+		t.Fatalf("redirect did not collect all hop cookies: %+v", gotCookies)
+	}
+
+	// 6. 验证流式 Range 下载 OpenChunk（经过 CDN 302 跳转仍保留 Range / UA / Referer）
 	chunk, err := tr.OpenChunk(context.Background(), tlstransport.ChunkRequest{
-		URL:       srv.URL + "/cdn/file.bin",
+		URL:       srv.URL + "/cdn/redirect",
 		Start:     100,
 		End:       599,
 		Timeout:   2 * time.Second,
@@ -129,7 +181,7 @@ func TestTLSTransportDoAndRangeChunk(t *testing.T) {
 		t.Fatalf("chunk bytes mismatch (len=%d)", len(gotBytes))
 	}
 
-	// 5. 验证 OpenChunk 慢响应头超时生效
+	// 7. 验证 OpenChunk 慢响应头超时生效
 	if slowChunk, err := tr.OpenChunk(context.Background(), tlstransport.ChunkRequest{
 		URL:     srv.URL + "/cdn/slow",
 		Start:   0,
@@ -148,7 +200,6 @@ func TestLiveQuarkTLS(t *testing.T) {
 		t.Skip("set GEZI_LIVE_TLS_TEST=1 to run live pan.quark.cn TLS probe")
 	}
 
-	// 1. 直接握手检查协商出的 TLS 版本与曲线
 	dialer := &tls.Dialer{
 		Config: &tls.Config{
 			MinVersion: tls.VersionTLS12,
@@ -173,7 +224,6 @@ func TestLiveQuarkTLS(t *testing.T) {
 		state.Version, state.CipherSuite, state.CurveID, state.ServerName)
 	_ = rawConn.Close()
 
-	// 2. 使用 TlsTransport 发真实请求
 	tr := tlstransport.New(tlstransport.Config{Timeout: 15 * time.Second})
 	defer tr.CloseIdleConnections()
 

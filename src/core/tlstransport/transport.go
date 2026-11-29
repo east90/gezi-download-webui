@@ -4,7 +4,7 @@
 
 // Package tlstransport 提供支持后量子混合密钥交换（X25519MLKEM768）的 HTTPS 传输通道，
 // 用于通过 pan.quark.cn / pc-api.uc.cn 等按 TLS ClientHello supported_groups 过滤的前置 ALB，
-// 同时支持高并发 Range 流式取流。
+// 同时支持高并发 Range 流式取流与重定向全链 Set-Cookie 捕获。
 //
 // 安全基线：始终严格校验证书链与主机名，严禁关闭证书校验（无 InsecureSkipVerify 开关）。
 package tlstransport
@@ -19,6 +19,8 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -30,9 +32,10 @@ const (
 
 	defaultDialTimeout = 15 * time.Second
 	defaultTimeout     = 30 * time.Second
+	maxRedirects       = 10
 )
 
-// Config 控制 TlsTransport 的连接与超时行为。
+// Config 控制 TlsTransport 的连接、超时与测试注入行为。
 type Config struct {
 	DialTimeout         time.Duration
 	Timeout             time.Duration
@@ -43,6 +46,8 @@ type Config struct {
 	UseSystemProxy bool
 	// RootCAs 可选自定义信任根（仅用于本地 HTTPS 单元测试注入自签测试 CA，绝不跳过校验）。
 	RootCAs *x509.CertPool
+	// DialContext 可选自定义拨号器（为 nil 时使用标准 net.Dialer；测试可注入内存 net.Pipe）。
+	DialContext func(ctx context.Context, network, addr string) (net.Conn, error)
 }
 
 // Request 描述一次单次 HTTPS API 请求。
@@ -52,6 +57,8 @@ type Request struct {
 	Headers map[string]string
 	Body    []byte
 	Timeout time.Duration
+	// DisableRedirect 为 true 时不自动跟随 301/302/307/308，原样返回该跳响应与 Set-Cookie。
+	DisableRedirect bool
 }
 
 // NameValue 表示一条 Set-Cookie 名值对（不含属性）。
@@ -60,7 +67,7 @@ type NameValue struct {
 	Value string
 }
 
-// Response 描述单次 HTTPS API 请求的结果。
+// Response 描述单次 HTTPS API 请求的结果（包含重定向链上所有中间跳收集的 Set-Cookie）。
 type Response struct {
 	StatusCode int
 	Headers    http.Header
@@ -78,7 +85,7 @@ func (r *Response) OK() bool {
 type ChunkRequest struct {
 	URL          string
 	Start        int64
-	End          int64 // End >= Start 时发 bytes=Start-End；End < Start 且 Start > 0 时发 bytes=Start-
+	End          int64 // End >= Start && End >= 0 -> bytes=Start-End；End < 0 && Start > 0 -> bytes=Start-
 	UserAgent    string
 	Referer      string
 	Origin       string
@@ -105,7 +112,6 @@ type ChunkResponse struct {
 type Transport struct {
 	cfg           Config
 	httpTransport *http.Transport
-	apiClient     *http.Client
 	chunkClient   *http.Client
 }
 
@@ -126,13 +132,17 @@ func New(cfg Config) *Transport {
 
 	tlsCfg := buildTLSConfig(cfg.RootCAs)
 
-	dialer := &net.Dialer{
-		Timeout:   cfg.DialTimeout,
-		KeepAlive: 30 * time.Second,
+	dialFn := cfg.DialContext
+	if dialFn == nil {
+		dialer := &net.Dialer{
+			Timeout:   cfg.DialTimeout,
+			KeepAlive: 30 * time.Second,
+		}
+		dialFn = dialer.DialContext
 	}
 
 	tr := &http.Transport{
-		DialContext:           dialer.DialContext,
+		DialContext:           dialFn,
 		TLSClientConfig:       tlsCfg,
 		TLSHandshakeTimeout:   cfg.DialTimeout,
 		ResponseHeaderTimeout: cfg.Timeout,
@@ -141,10 +151,9 @@ func New(cfg Config) *Transport {
 		MaxIdleConns:          cfg.MaxIdleConns,
 		MaxIdleConnsPerHost:   cfg.MaxIdleConnsPerHost,
 		MaxConnsPerHost:       cfg.MaxConnsPerHost,
-		// 与原版 OpenSslTls 一致：使用 HTTP/1.1 且不启用透明解压（由调用方决定）
-		ForceAttemptHTTP2:  false,
-		TLSNextProto:       make(map[string]func(string, *tls.Conn) http.RoundTripper),
-		DisableCompression: true,
+		ForceAttemptHTTP2:     false,
+		TLSNextProto:          make(map[string]func(string, *tls.Conn) http.RoundTripper),
+		DisableCompression:    true,
 	}
 	if cfg.UseSystemProxy {
 		tr.Proxy = http.ProxyFromEnvironment
@@ -152,24 +161,30 @@ func New(cfg Config) *Transport {
 		tr.Proxy = nil
 	}
 
-	apiClient := &http.Client{
-		Transport: tr,
-		Timeout:   cfg.Timeout,
-		// 显式禁用 CookieJar：Cookie 由上层显式管理，避免域间静默污染
-		Jar: nil,
-	}
-
-	// 流式分片下载不设整体 Client.Timeout（由 ctx 控制生命周期，避免大块下载被整体超时掐断）
+	// 流式分片下载：不设整体 Client.Timeout（由 ctx 与首字节超时控制），
+	// CDN 302 跳转时明确保留 Range / If-Range / UA / Referer / Origin，且同主域保留 Cookie。
 	chunkClient := &http.Client{
 		Transport: tr,
 		Timeout:   0,
 		Jar:       nil,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= maxRedirects {
+				return fmt.Errorf("tlstransport: stopped after %d redirects", maxRedirects)
+			}
+			prev := via[len(via)-1]
+			preserveHeadersOnRedirect(prev, req, true)
+			if sameSiteHost(prev.URL, req.URL) {
+				if c := prev.Header.Get("Cookie"); c != "" && req.Header.Get("Cookie") == "" {
+					req.Header.Set("Cookie", c)
+				}
+			}
+			return nil
+		},
 	}
 
 	return &Transport{
 		cfg:           cfg,
 		httpTransport: tr,
-		apiClient:     apiClient,
 		chunkClient:   chunkClient,
 	}
 }
@@ -186,7 +201,7 @@ func (t *Transport) CloseIdleConnections() {
 	}
 }
 
-// Do 执行单次 HTTPS API 请求，读取完整响应体（上限 16MB）并解析 Set-Cookie。
+// Do 执行单次 HTTPS API 请求，读取完整响应体（上限 16MB）并汇总全重定向链的 Set-Cookie。
 func (t *Transport) Do(ctx context.Context, req Request) (*Response, error) {
 	if strings.TrimSpace(req.URL) == "" {
 		return nil, errors.New("tlstransport: empty request URL")
@@ -196,9 +211,13 @@ func (t *Transport) Do(ctx context.Context, req Request) (*Response, error) {
 		method = http.MethodGet
 	}
 
+	timeout := t.cfg.Timeout
 	if req.Timeout > 0 {
+		timeout = req.Timeout
+	}
+	if timeout > 0 {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, req.Timeout)
+		ctx, cancel = context.WithTimeout(ctx, timeout)
 		defer cancel()
 	}
 
@@ -222,7 +241,39 @@ func (t *Transport) Do(ctx context.Context, req Request) (*Response, error) {
 		httpReq.Header.Set(k, v)
 	}
 
-	resp, err := t.apiClient.Do(httpReq)
+	// 每次调用使用轻量 http.Client 复用底层 httpTransport 连接池，
+	// 以便在重定向链上无竞态地逐跳收集 Set-Cookie 与透传同主域凭证。
+	var hopCookies []NameValue
+	client := &http.Client{
+		Transport: t.httpTransport,
+		Timeout:   0, // 由上方的 ctx 超时统一控制
+		Jar:       nil,
+	}
+	if req.DisableRedirect {
+		client.CheckRedirect = func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		}
+	} else {
+		client.CheckRedirect = func(nextReq *http.Request, via []*http.Request) error {
+			if len(via) >= maxRedirects {
+				return fmt.Errorf("tlstransport: stopped after %d redirects", maxRedirects)
+			}
+			prev := via[len(via)-1]
+			if nextReq.Response != nil {
+				hopCookies = append(hopCookies, extractSetCookies(nextReq.Response.Header.Values("Set-Cookie"))...)
+			}
+			preserveHeadersOnRedirect(prev, nextReq, false)
+			if sameSiteHost(prev.URL, nextReq.URL) {
+				merged := mergeCookieHeader(prev.Header.Get("Cookie"), hopCookies)
+				if merged != "" {
+					nextReq.Header.Set("Cookie", merged)
+				}
+			}
+			return nil
+		}
+	}
+
+	resp, err := client.Do(httpReq)
 	if err != nil {
 		return nil, fmt.Errorf("tlstransport: do %s: %w", method, err)
 	}
@@ -240,17 +291,18 @@ func (t *Transport) Do(ctx context.Context, req Request) (*Response, error) {
 		truncated = true
 	}
 
+	allCookies := append(hopCookies, extractSetCookies(resp.Header.Values("Set-Cookie"))...)
 	return &Response{
 		StatusCode: resp.StatusCode,
 		Headers:    resp.Header.Clone(),
 		Body:       rawBody,
-		Cookies:    extractSetCookies(resp.Header.Values("Set-Cookie")),
+		Cookies:    dedupCookies(allCookies),
 		Truncated:  truncated,
 	}, nil
 }
 
 // OpenChunk 建立流式 Range 下载连接。返回的 ChunkResponse.Body 必须由调用方 Close。
-// 若 req.Timeout > 0，仅约束建连与等待响应头阶段，拿到响应头后自动解除，避免截断大块流式读取。
+// 若 req.Timeout > 0，仅约束建连与等待响应头阶段，拿到响应头后自动解除，并在 Close 时释放子 context。
 func (t *Transport) OpenChunk(ctx context.Context, req ChunkRequest) (*ChunkResponse, error) {
 	if strings.TrimSpace(req.URL) == "" {
 		return nil, errors.New("tlstransport: empty chunk URL")
@@ -370,7 +422,6 @@ func buildTLSConfig(rootCAs *x509.CertPool) *tls.Config {
 			tls.CurveP256,
 			tls.CurveP384,
 		},
-		// Chrome 风格 TLS 1.2 密码套件（TLS 1.3 套件由 Go 自动协商）
 		CipherSuites: []uint16{
 			tls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
 			tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
@@ -380,6 +431,120 @@ func buildTLSConfig(rootCAs *x509.CertPool) *tls.Config {
 			tls.TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
 		},
 	}
+}
+
+func preserveHeadersOnRedirect(prev, next *http.Request, includeRange bool) {
+	keys := []string{"User-Agent", "Referer", "Origin", "Accept-Language"}
+	if includeRange {
+		keys = append(keys, "Range", "If-Range")
+	}
+	for _, k := range keys {
+		if v := prev.Header.Get(k); v != "" && next.Header.Get(k) == "" {
+			next.Header.Set(k, v)
+		}
+	}
+}
+
+// sameSiteHost 判断两个 URL 是否同主机或属于同一网盘主域（如 *.quark.cn / *.uc.cn）。
+func sameSiteHost(a, b *url.URL) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	ha := strings.ToLower(a.Hostname())
+	hb := strings.ToLower(b.Hostname())
+	if ha == "" || hb == "" {
+		return false
+	}
+	if ha == hb {
+		return true
+	}
+	return rootDomain(ha) != "" && rootDomain(ha) == rootDomain(hb)
+}
+
+func rootDomain(host string) string {
+	// IP 地址不做主域归并
+	if net.ParseIP(host) != nil {
+		return ""
+	}
+	parts := strings.Split(host, ".")
+	if len(parts) < 2 {
+		return ""
+	}
+	// 处理常见双后缀（如 .com.cn）及常规二级域（.quark.cn / .uc.cn / .alipan.com / .xunlei.com）
+	if len(parts) >= 3 && parts[len(parts)-1] == "cn" &&
+		(parts[len(parts)-2] == "com" || parts[len(parts)-2] == "net" || parts[len(parts)-2] == "org") {
+		return strings.Join(parts[len(parts)-3:], ".")
+	}
+	return strings.Join(parts[len(parts)-2:], ".")
+}
+
+func mergeCookieHeader(existing string, added []NameValue) string {
+	kv := make(map[string]string)
+	lowerIdx := make(map[string]string)
+	set := func(k, v string) {
+		k = strings.TrimSpace(k)
+		v = strings.TrimSpace(v)
+		if k == "" || v == "" {
+			return
+		}
+		lk := strings.ToLower(k)
+		if old, ok := lowerIdx[lk]; ok && old != k {
+			delete(kv, old)
+		}
+		kv[k] = v
+		lowerIdx[lk] = k
+	}
+
+	for _, seg := range strings.Split(existing, ";") {
+		k, v, ok := strings.Cut(strings.TrimSpace(seg), "=")
+		if ok {
+			set(k, v)
+		}
+	}
+	for _, c := range added {
+		set(c.Name, c.Value)
+	}
+	if len(kv) == 0 {
+		return ""
+	}
+	keys := make([]string, 0, len(kv))
+	for k := range kv {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var b strings.Builder
+	for i, k := range keys {
+		if i > 0 {
+			b.WriteString("; ")
+		}
+		b.WriteString(k)
+		b.WriteByte('=')
+		b.WriteString(kv[k])
+	}
+	return b.String()
+}
+
+func dedupCookies(in []NameValue) []NameValue {
+	if len(in) == 0 {
+		return nil
+	}
+	order := make([]string, 0, len(in))
+	vals := make(map[string]NameValue, len(in))
+	for _, c := range in {
+		if c.Name == "" {
+			continue
+		}
+		lk := strings.ToLower(c.Name)
+		if _, exists := vals[lk]; !exists {
+			order = append(order, lk)
+		}
+		vals[lk] = c
+	}
+	out := make([]NameValue, 0, len(order))
+	for _, lk := range order {
+		out = append(out, vals[lk])
+	}
+	return out
 }
 
 func extractSetCookies(values []string) []NameValue {
@@ -411,7 +576,6 @@ func parseContentRange(header string) (start, end, total int64) {
 	if h == "" {
 		return
 	}
-	// 去掉 "bytes " 前缀
 	if sp := strings.IndexByte(h, ' '); sp >= 0 {
 		h = strings.TrimSpace(h[sp+1:])
 	}
