@@ -147,10 +147,12 @@ func (s *Session) SetCookies(updates map[string]string) bool {
 // BuildHeaders 按 Kind 与目标 URL 构造完整、自洽的客户端请求头字典。
 func (s *Session) BuildHeaders(targetURL string, api bool, overrideCookie string) map[string]string {
 	prof := provider.ProfileFor(s.kind)
+	isUCWeb := s.kind == provider.PanUC && isUCWebAccountURL(targetURL)
+
 	ua := prof.DownloadUserAgent
 	if api {
 		ua = prof.APIUserAgent
-		if s.kind == provider.PanUC && strings.Contains(strings.ToLower(targetURL), "drive.uc.cn") {
+		if isUCWeb {
 			ua = ucWebUA
 		}
 	}
@@ -170,7 +172,7 @@ func (s *Session) BuildHeaders(targetURL string, api bool, overrideCookie string
 	prof.ApplyHeaders(h)
 
 	// UC 网页域账号接口用普通 Chrome UA，必须剔除 UC 客户端的 Sec-Ch-Ua
-	if s.kind == provider.PanUC && strings.Contains(strings.ToLower(targetURL), "drive.uc.cn") {
+	if isUCWeb {
 		delete(h, "Sec-Ch-Ua")
 	}
 
@@ -180,8 +182,21 @@ func (s *Session) BuildHeaders(targetURL string, api bool, overrideCookie string
 	}
 	if ck != "" {
 		h["Cookie"] = ck
+		// UC 业务接口：若 Cookie 含 ctoken（或 csrf），自动附带 x-csrf-token 头
+		if s.kind == provider.PanUC && api && !isUCWeb {
+			if csrf, ok := cookie.Get(ck, "ctoken"); ok && strings.TrimSpace(csrf) != "" {
+				h["x-csrf-token"] = strings.TrimSpace(csrf)
+			} else if csrf, ok := cookie.Get(ck, "csrf"); ok && strings.TrimSpace(csrf) != "" {
+				h["x-csrf-token"] = strings.TrimSpace(csrf)
+			}
+		}
 	}
 	return h
+}
+
+func isUCWebAccountURL(rawURL string) bool {
+	low := strings.ToLower(rawURL)
+	return strings.Contains(low, "drive.uc.cn") || strings.Contains(low, "/account/info")
 }
 
 // Throttle 执行令牌桶节流（桶满立即放行，透支时按间隔叠加 [0.85, 1.15] 随机抖动排队）。

@@ -260,3 +260,111 @@ func TestAccountStorePrimaryRemarkUpdateRemoveAndImportExport(t *testing.T) {
 		t.Fatalf("EnsureAllPrimaries left %d primaries, want 1", primaryCount)
 	}
 }
+
+func TestAccountStoreMultiFormEncryptedCredentialsAndRotation(t *testing.T) {
+	dir := t.TempDir()
+	prot, err := secret.New(dir)
+	if err != nil {
+		t.Fatalf("secret.New: %v", err)
+	}
+	st, err := accountstore.New(dir, prot)
+	if err != nil {
+		t.Fatalf("accountstore.New: %v", err)
+	}
+
+	// 1) 向后兼容：夸克仍以 Cookie 落盘且同步内存 Credential.QuarkCookie
+	qp, err := st.Save(provider.PanQuark, "q1", "夸克老号", "__pus=QP1; __puus=QPU1")
+	if err != nil {
+		t.Fatalf("save quark: %v", err)
+	}
+	if qp.Credential.QuarkCookie != qp.Cookie {
+		t.Fatalf("quark Credential.QuarkCookie not synced: %+v", qp)
+	}
+
+	// 2) 阿里云盘多形态凭据：refresh_token + access_token + device_id + device_private_key + user_id 全部加密落盘
+	aliCred := provider.Credential{
+		AliyunRefreshToken:  "ALI_RT_INITIAL_1111",
+		AliyunAccessToken:   "ALI_AT_INITIAL_2222",
+		AliyunDeviceID:      "00112233445566778899aabbccddeeff",
+		AliyunDevicePrivKey: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		AliyunUserID:        "ali_uid_888",
+	}
+	ap, err := st.SaveCredential(provider.PanAliyun, "ali_main", "阿里主号", aliCred, "https://cdn.aliyundrive.net/av.png")
+	if err != nil {
+		t.Fatalf("SaveCredential aliyun: %v", err)
+	}
+	if !ap.IsPrimary || ap.Credential.AliyunDevicePrivKey != aliCred.AliyunDevicePrivKey {
+		t.Fatalf("unexpected saved aliyun profile: %+v", ap)
+	}
+
+	// 磁盘 0600 + 零明文校验（refresh_token / access_token / device_private_key 均不可明文落盘）
+	aliFile := filepath.Join(st.KindDirPath(provider.PanAliyun), "ali_main.json")
+	info, err := os.Stat(aliFile)
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("aliyun profile stat/perm = (%v, %#o), want 0600", err, info.Mode().Perm())
+	}
+	rawDisk, _ := os.ReadFile(aliFile)
+	rawStr := string(rawDisk)
+	for _, secretVal := range []string{aliCred.AliyunRefreshToken, aliCred.AliyunAccessToken, aliCred.AliyunDevicePrivKey} {
+		if strings.Contains(rawStr, secretVal) {
+			t.Fatalf("disk profile leaked plaintext secret %q: %s", secretVal, rawStr)
+		}
+	}
+	if !strings.Contains(rawStr, `"credential_enc": "enc:v1:`) {
+		t.Fatalf("expected credential_enc enc:v1 prefix on disk: %s", rawStr)
+	}
+
+	// 3) 运行期令牌轮换原子回写：仅更新 refresh_token / access_token，原 device_private_key 与 user_id 完整保留
+	updated, err := st.UpdateCredentialByKey(provider.PanAliyun, "ali_main", func(c *provider.Credential) {
+		c.AliyunRefreshToken = "ALI_RT_ROTATED_9999"
+		c.AliyunAccessToken = "ALI_AT_ROTATED_8888"
+	})
+	if err != nil {
+		t.Fatalf("UpdateCredentialByKey: %v", err)
+	}
+	if updated.Credential.AliyunRefreshToken != "ALI_RT_ROTATED_9999" ||
+		updated.Credential.AliyunDevicePrivKey != aliCred.AliyunDevicePrivKey ||
+		updated.Credential.AliyunUserID != "ali_uid_888" {
+		t.Fatalf("rotated credential lost fields: %+v", updated.Credential)
+	}
+
+	// 同 user_id 再次 SaveCredential 未传 device_private_key 时，应去重复用并保留原设备密钥对
+	relogged, err := st.SaveCredential(provider.PanAliyun, "ali_other_name", "阿里主号新昵称", provider.Credential{
+		AliyunRefreshToken: "ALI_RT_RELOGIN_7777",
+		AliyunUserID:       "ali_uid_888",
+	})
+	if err != nil {
+		t.Fatalf("relogin SaveCredential: %v", err)
+	}
+	if relogged.Key != "ali_main" || relogged.Credential.AliyunDevicePrivKey != aliCred.AliyunDevicePrivKey {
+		t.Fatalf("relogin should deduplicate by user_id and preserve device key: %+v", relogged)
+	}
+
+	// 4) 迅雷多形态凭据全字段加密落盘与回读
+	xlCred := provider.Credential{
+		XunleiPanToken:     "XL_PAN_TOK_1234",
+		XunleiRefreshToken: "XL_REF_TOK_5678",
+		XunleiDeviceID:     "xl_dev_primary",
+		XunleiAltDeviceID:  "xl_dev_alt",
+		XunleiCaptchaToken: "xl_cap_tok",
+		XunleiUserID:       "xl_uid_42",
+	}
+	if _, err := st.SaveCredential(provider.PanXunlei, "xl1", "迅雷一号", xlCred); err != nil {
+		t.Fatalf("SaveCredential xunlei: %v", err)
+	}
+	gotXL, err := st.ExportCredential(provider.PanXunlei, "xl1")
+	if err != nil || gotXL != xlCred {
+		t.Fatalf("ExportCredential xunlei = (%+v, %v), want %+v", gotXL, err, xlCred)
+	}
+
+	// 5) 换密钥读取 credential_enc -> fail-closed 标记 CredentialUnreadable=true
+	otherProt, err := secret.New(t.TempDir())
+	if err != nil {
+		t.Fatalf("otherProt: %v", err)
+	}
+	stWrongKey, _ := accountstore.New(dir, otherProt)
+	aliList, err := stWrongKey.List(provider.PanAliyun)
+	if err != nil || len(aliList) != 1 || !aliList[0].CredentialUnreadable || aliList[0].Credential.HasAny() {
+		t.Fatalf("expected unreadable aliyun profile with wrong key: %+v, err=%v", aliList, err)
+	}
+}

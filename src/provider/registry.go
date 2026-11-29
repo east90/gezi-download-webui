@@ -11,16 +11,19 @@ import (
 
 // Credential 承载各网盘独立的凭证字段，用强类型防止夸克/UC 等同名 Cookie 混用。
 type Credential struct {
-	QuarkCookie          string `json:"quark_cookie,omitempty"`
-	UCCookie             string `json:"uc_cookie,omitempty"`
-	AliyunRefreshToken   string `json:"aliyun_refresh_token,omitempty"`
-	AliyunAccessToken    string `json:"aliyun_access_token,omitempty"`
-	AliyunDeviceID       string `json:"aliyun_device_id,omitempty"`
-	AliyunDevicePrivKey  string `json:"aliyun_device_private_key,omitempty"`
-	XunleiPanToken       string `json:"xunlei_pan_token,omitempty"`
-	XunleiRefreshToken   string `json:"xunlei_refresh_token,omitempty"`
-	XunleiCaptchaToken   string `json:"xunlei_captcha_token,omitempty"`
-	XunleiDeviceID       string `json:"xunlei_device_id,omitempty"`
+	QuarkCookie         string `json:"quark_cookie,omitempty"`
+	UCCookie            string `json:"uc_cookie,omitempty"`
+	AliyunRefreshToken  string `json:"aliyun_refresh_token,omitempty"`
+	AliyunAccessToken   string `json:"aliyun_access_token,omitempty"`
+	AliyunDeviceID      string `json:"aliyun_device_id,omitempty"`
+	AliyunDevicePrivKey string `json:"aliyun_device_private_key,omitempty"`
+	AliyunUserID        string `json:"aliyun_user_id,omitempty"`
+	XunleiPanToken      string `json:"xunlei_pan_token,omitempty"`
+	XunleiRefreshToken  string `json:"xunlei_refresh_token,omitempty"`
+	XunleiCaptchaToken  string `json:"xunlei_captcha_token,omitempty"`
+	XunleiDeviceID      string `json:"xunlei_device_id,omitempty"`
+	XunleiAltDeviceID   string `json:"xunlei_alt_device_id,omitempty"`
+	XunleiUserID        string `json:"xunlei_user_id,omitempty"`
 }
 
 // HasAny 返回是否包含任一网盘凭证。
@@ -29,7 +32,24 @@ func (c Credential) HasAny() bool {
 		c.UCCookie != "" ||
 		c.AliyunRefreshToken != "" ||
 		c.AliyunAccessToken != "" ||
-		c.XunleiPanToken != ""
+		c.XunleiPanToken != "" ||
+		c.XunleiRefreshToken != ""
+}
+
+// HasFor 返回是否包含指定网盘的有效登录凭证。
+func (c Credential) HasFor(kind PanKind) bool {
+	switch kind {
+	case PanQuark:
+		return c.QuarkCookie != ""
+	case PanUC:
+		return c.UCCookie != ""
+	case PanAliyun:
+		return c.AliyunRefreshToken != "" || c.AliyunAccessToken != ""
+	case PanXunlei:
+		return c.XunleiPanToken != "" || c.XunleiRefreshToken != ""
+	default:
+		return false
+	}
 }
 
 // Factory 按网盘凭证创建对应的 Provider 实例。
@@ -111,17 +131,17 @@ func CapabilitiesOf(kind PanKind) Capabilities {
 			SupportsPasscode:  true,
 			SupportsSubFolder: true,
 			RequiresLogin:     true,
-			Note:              "与夸克同源 ucpro 后端，支持 Cookie（__puus）鉴权。",
+			Note:              "与夸克同源 ucpro 后端，免转存取链无 10MB 限制，支持 __pus+__puus Cookie 鉴权与静默续期。",
 		}
 	case PanAliyun:
 		return Capabilities{
-			TransferFree:      false,
+			TransferFree:      true,
 			NeedsCaptcha:      false,
 			NeedsSignature:    true,
 			SupportsPasscode:  true,
 			SupportsSubFolder: true,
 			RequiresLogin:     true,
-			Note:              "使用 refresh_token / access_token + secp256k1 设备会话签名。",
+			Note:              "支持扫码/令牌登录、OAuth 单飞轮换、secp256k1 设备会话签名、免转存与转存 /GeZi 自动兜底。",
 		}
 	case PanXunlei:
 		return Capabilities{

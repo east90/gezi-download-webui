@@ -197,6 +197,12 @@ func NewClient(opts ClientOptions) *Client {
 	}
 }
 
+// Session 返回底层会话层（供同源 ucpro 子客户端复用请求头与传输通道）。
+func (c *Client) Session() *Session { return c.session }
+
+// AccountURL 返回账号信息接口地址。
+func (c *Client) AccountURL() string { return c.accountURL }
+
 // Kind 返回网盘种类。
 func (c *Client) Kind() provider.PanKind { return c.kind }
 
@@ -317,23 +323,27 @@ func (c *Client) Validate(ctx context.Context) (bool, string, error) {
 
 // QuickValidate 轻量校验登录态是否仍有效（用于 401/412 续期后交叉核验，网络抖动保守视为有效）。
 func (c *Client) QuickValidate(ctx context.Context) bool {
-	res, err := c.requestCore(ctx, http.MethodGet, c.accountURL, map[string]string{
-		"fr":       "pc",
-		"platform": "pc",
-	}, nil, 10*time.Second)
-	if err == nil {
-		if len(asMap(res["data"])) > 0 {
-			return true
-		}
-		// pan.quark.cn/account/info 未登录时会返回 HTTP 200 + data:{}，继续用 file/sort 交叉核验
-	} else {
-		var apiErr *APIError
-		if errors.As(err, &apiErr) && apiErr.IsAuthError() {
-			return false
+	var err error
+	if c.kind != provider.PanUC {
+		var res map[string]any
+		res, err = c.requestCore(ctx, http.MethodGet, c.accountURL, map[string]string{
+			"fr":       "pc",
+			"platform": "pc",
+		}, nil, 10*time.Second)
+		if err == nil {
+			if len(asMap(res["data"])) > 0 {
+				return true
+			}
+			// pan.quark.cn/account/info 未登录时会返回 HTTP 200 + data:{}，继续用 file/sort 交叉核验
+		} else {
+			var apiErr *APIError
+			if errors.As(err, &apiErr) && apiErr.IsAuthError() {
+				return false
+			}
 		}
 	}
 
-	// 交叉核验网盘列表接口
+	// 交叉核验网盘列表接口（UC account/info 可能对已登录账号返回空 data，直接走 file/sort 更可靠）
 	res2, err2 := c.requestCore(ctx, http.MethodGet, c.apiBase+"/1/clouddrive/file/sort", map[string]string{
 		"pr":       c.pr,
 		"fr":       "pc",
@@ -348,8 +358,8 @@ func (c *Client) QuickValidate(ctx context.Context) bool {
 	if errors.As(err2, &apiErr2) && apiErr2.IsAuthError() {
 		return false
 	}
-	// 若 account/info 明确返回空 data 且 file/sort 不可达，保守视为未登录；双方均网络错误时保守视为有效
-	if err == nil {
+	// 若夸克 account/info 明确返回空 data 且 file/sort 不可达，保守视为未登录；纯网络错误时保守视为有效
+	if c.kind != provider.PanUC && err == nil {
 		return false
 	}
 	return true
@@ -611,7 +621,30 @@ func (c *Client) ShareDetailPage(ctx context.Context, pwdID, stoken, pdirFID str
 		"ver":                   "2",
 		"fetch_share_full_path": "0",
 	}
-	res, err := c.request(ctx, http.MethodGet, c.apiBase+"/1/clouddrive/share/sharepage/detail", query, nil, defaultRequestTimeout)
+	var (
+		res map[string]any
+		err error
+	)
+	if c.kind == provider.PanUC {
+		// 实测：UC 分享列表必须是 POST /1/clouddrive/share/sharepage/v2/detail（GET 会回 405）
+		body := map[string]any{
+			"pwd_id":                pwdID,
+			"stoken":                stoken,
+			"pdir_fid":              pdirFID,
+			"force":                 "0",
+			"_page":                 page,
+			"_size":                 dirPageSize,
+			"_fetch_banner":         "0",
+			"_fetch_share":          "0",
+			"_fetch_total":          "1",
+			"_sort":                 "file_type:asc,updated_at:desc",
+			"ver":                   "2",
+			"fetch_share_full_path": "0",
+		}
+		res, err = c.request(ctx, http.MethodPost, c.apiBase+"/1/clouddrive/share/sharepage/v2/detail", query, body, defaultRequestTimeout)
+	} else {
+		res, err = c.request(ctx, http.MethodGet, c.apiBase+"/1/clouddrive/share/sharepage/detail", query, nil, defaultRequestTimeout)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -1293,6 +1326,12 @@ func (c *Client) requestCore(
 
 	var parsed map[string]any
 	if err := json.Unmarshal(resp.Body, &parsed); err != nil {
+		if looksLikeHTML(resp.Body) {
+			return nil, &APIError{
+				Message:    "登录态无效或已过期（服务端返回了网页而非数据），请重新登录更新 Cookie",
+				HTTPStatus: resp.StatusCode,
+			}
+		}
 		if hint := authHint(resp.StatusCode); hint != "" {
 			return nil, &APIError{Message: hint, HTTPStatus: resp.StatusCode}
 		}
@@ -1306,6 +1345,15 @@ func (c *Client) requestCore(
 		}
 	}
 	return parsed, nil
+}
+
+func looksLikeHTML(body []byte) bool {
+	s := strings.TrimSpace(string(body))
+	if s == "" {
+		return false
+	}
+	low := strings.ToLower(s)
+	return strings.HasPrefix(low, "<!doctype") || strings.HasPrefix(low, "<html") || strings.HasPrefix(s, "<")
 }
 
 func (c *Client) downloadQuery(extra ...string) map[string]string {
@@ -1327,10 +1375,11 @@ func checkResponse(res map[string]any, what string) error {
 	}
 	status := asInt64(res["status"])
 	code := asInt64(res["code"])
-	if status == 200 && code == 0 {
+	// 夸克通常返回 status=200, code=0；UC 部分接口仅返回 code=0 或 status=200
+	if (code == 0 || code == 200) && (status == 0 || status == 200) {
 		return nil
 	}
-	msg := asString(res["message"])
+	msg := firstNonEmpty(asString(res["message"]), asString(res["msg"]))
 	if msg == "" {
 		raw, _ := json.Marshal(res)
 		msg = string(raw)
@@ -1339,7 +1388,7 @@ func checkResponse(res map[string]any, what string) error {
 		msg = msg[:200]
 	}
 	if strings.Contains(msg, "user NOT real name") {
-		return &APIError{Message: "账号未实名无法分享，请前往夸克官方进行实名", Code: code, Status: status}
+		return &APIError{Message: "账号未实名无法分享，请前往官方进行实名", Code: code, Status: status}
 	}
 	if IsCapacityMessage(msg) || IsCapacityCode(code) {
 		return &APIError{
@@ -1348,6 +1397,12 @@ func checkResponse(res map[string]any, what string) error {
 			Status:     status,
 			IsCapacity: true,
 		}
+	}
+	if code == 41006 {
+		return &APIError{Message: "[" + what + "] " + msg + "（分享链接已失效、被取消，或分享 ID 不正确）", Code: code, Status: status}
+	}
+	if code == 14001 {
+		return &APIError{Message: "[" + what + "] " + msg + "（分享凭证无效或分享已失效）", Code: code, Status: status}
 	}
 	return &APIError{Message: "[" + what + "] " + msg, Code: code, Status: status}
 }
@@ -1385,17 +1440,23 @@ func normalizeEntry(raw any, share bool) provider.FileEntry {
 	if it == nil {
 		return provider.FileEntry{}
 	}
+	isDir := asBool(it["dir"]) || asBool(it["is_dir"])
+	if !isDir {
+		if ft, exists := it["file_type"]; exists && asInt64(ft) == 0 {
+			isDir = true
+		}
+	}
 	e := provider.FileEntry{
-		FID:    asString(it["fid"]),
-		Name:   asString(it["file_name"]),
+		FID:    firstNonEmpty(asString(it["fid"]), asString(it["file_id"])),
+		Name:   firstNonEmpty(asString(it["file_name"]), asString(it["name"])),
 		Size:   asInt64(it["size"]),
-		IsDir:  asBool(it["dir"]),
+		IsDir:  isDir,
 		MD5:    firstNonEmpty(asString(it["md5"]), asString(it["file_md5"])),
 		SHA1:   firstNonEmpty(asString(it["sha1"]), asString(it["file_sha1"])),
 		SHA256: firstNonEmpty(asString(it["sha256"]), asString(it["file_sha256"])),
 	}
 	if share {
-		e.Token = asString(it["share_fid_token"])
+		e.Token = firstNonEmpty(asString(it["share_fid_token"]), asString(it["fid_token"]))
 	}
 	return e
 }
@@ -1406,9 +1467,9 @@ func normalizeDownload(raw any) provider.DownloadLink {
 		return provider.DownloadLink{}
 	}
 	return provider.DownloadLink{
-		FID:         asString(it["fid"]),
-		DownloadURL: asString(it["download_url"]),
-		Name:        asString(it["file_name"]),
+		FID:         firstNonEmpty(asString(it["fid"]), asString(it["file_id"])),
+		DownloadURL: firstNonEmpty(asString(it["download_url"]), asString(it["url"])),
+		Name:        firstNonEmpty(asString(it["file_name"]), asString(it["name"])),
 		Size:        asInt64(it["size"]),
 		MD5:         firstNonEmpty(asString(it["md5"]), asString(it["file_md5"])),
 		SHA1:        firstNonEmpty(asString(it["sha1"]), asString(it["file_sha1"])),

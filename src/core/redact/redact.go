@@ -33,13 +33,13 @@ var (
 	// 前导用 (^|[^A-Za-z0-9]) 与原版 C# `(?<![A-Za-z0-9])` 逐字符等价！
 	querySecretRe = regexp.MustCompile(
 		`(?i)(^|[^A-Za-z0-9])` +
-			`(Signature|access_token|refresh_token|pan_token|expires_key|auth_key|authkey|__puus|__pus|token|sign|ckey|st|e)` +
+			`(Signature|device_private_key|access_token|refresh_token|pan_token|expires_key|auth_key|authkey|__puus|__pus|token|sign|ckey|st|e)` +
 			`([=:])([^&\s"'<>;]{4,})`,
 	)
 
-	// 请求头/凭证行：Authorization: ... / Cookie: ... / Set-Cookie: ... / Bearer: ...
+	// 请求头/凭证行：Authorization: ... / Cookie: ... / Set-Cookie: ... / Bearer: ... / X-Signature: ... / X-Share-Token: ...
 	headerSecretRe = regexp.MustCompile(
-		`(?i)(^|[^A-Za-z0-9])(Set-Cookie|Authorization|Cookie|Bearer)\s*[:=]\s*([^\r\n，。]{8,})`,
+		`(?i)(^|[^A-Za-z0-9])(Set-Cookie|Authorization|Cookie|Bearer|X-Signature|X-Share-Token)\s*[:=]\s*([^\r\n，。]{8,})`,
 	)
 
 	// 独立的 "Bearer <token>" 形态（常见于日志直接打印鉴权头值）
