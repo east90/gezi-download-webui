@@ -5,27 +5,36 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"flag"
 	"fmt"
+	"net"
+	"net/http"
 	"os"
-	"path/filepath"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
 
-	"gezi/core/logstore"
-	"gezi/core/secret"
-	"gezi/core/tlstransport"
+	"gezi/platform"
+	"gezi/server"
 )
 
-const Version = "0.1.0-m1"
+// Version 为 GeZi-Web 当前构建版本。
+const Version = "1.0.0"
 
 func main() {
 	var (
-		dataDir     string
 		addr        string
+		dataDir     string
+		openBrowser bool
 		showVersion bool
 	)
 
-	flag.StringVar(&dataDir, "data-dir", "./runtime", "运行时数据目录（配置、密钥、日志与默认下载目录均收敛于此）")
-	flag.StringVar(&addr, "addr", "127.0.0.1:18666", "WebUI 监听地址")
+	flag.StringVar(&addr, "addr", "127.0.0.1:8976", "WebUI 监听地址（默认仅监听本机回环 127.0.0.1:8976）")
+	flag.StringVar(&dataDir, "data-dir", "./runtime", "运行时数据目录（配置、密钥、账号、断点快照、日志与默认下载目录均收敛于此）")
+	flag.BoolVar(&openBrowser, "open", false, "启动后自动在系统默认浏览器中打开 WebUI")
 	flag.BoolVar(&showVersion, "version", false, "打印版本信息并退出")
 	flag.Parse()
 
@@ -34,38 +43,84 @@ func main() {
 		return
 	}
 
-	absDataDir, err := filepath.Abs(dataDir)
+	app, err := server.NewAppService(server.AppConfig{
+		Version: Version,
+		DataDir: dataDir,
+	})
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "无法解析数据目录 %q: %v\n", dataDir, err)
-		os.Exit(1)
-	}
-	if err := os.MkdirAll(filepath.Join(absDataDir, "downloads"), 0o755); err != nil {
-		fmt.Fprintf(os.Stderr, "无法初始化运行目录 %q: %v\n", absDataDir, err)
+		fmt.Fprintf(os.Stderr, "初始化 GeZi-Web 失败: %v\n", err)
 		os.Exit(1)
 	}
 
-	prot, err := secret.New(absDataDir)
+	srv := server.NewHTTPServer(app)
+	httpSrv := &http.Server{
+		Addr:              addr,
+		Handler:           srv.Handler(),
+		ReadHeaderTimeout: 15 * time.Second,
+	}
+
+	ln, err := net.Listen("tcp", addr)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "初始化加密模块失败: %v\n", err)
-		os.Exit(1)
-	}
-	if err := prot.EnsureKey(); err != nil {
-		fmt.Fprintf(os.Stderr, "初始化本地密钥失败: %v\n", err)
+		fmt.Fprintf(os.Stderr, "监听 %s 失败: %v\n", addr, err)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		app.Shutdown(ctx)
+		cancel()
 		os.Exit(1)
 	}
 
-	logs, err := logstore.New(absDataDir, logstore.DefaultCapacity)
+	accessURL := buildAccessURL(ln.Addr().String())
+	app.Logs().Info(fmt.Sprintf("WebUI 已就绪，监听地址：%s", accessURL))
+	fmt.Printf("GeZi-Web v%s 已启动\n", Version)
+	fmt.Printf("  WebUI 地址: %s\n", accessURL)
+	fmt.Printf("  数据目录  : %s\n", app.DataDir())
+	fmt.Printf("  按 Ctrl+C 优雅停止并保存断点进度\n")
+
+	if openBrowser {
+		go func() {
+			time.Sleep(250 * time.Millisecond)
+			if err := platform.OpenBrowser(accessURL); err != nil {
+				app.Logs().Warn("自动打开浏览器失败: " + err.Error())
+			}
+		}()
+	}
+
+	errCh := make(chan error, 1)
+	go func() {
+		if err := httpSrv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			errCh <- err
+		}
+		close(errCh)
+	}()
+
+	sigCh := make(chan os.Signal, 2)
+	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+
+	select {
+	case sig := <-sigCh:
+		fmt.Printf("\n收到退出信号 (%s)，正在保存断点进度并优雅停机…\n", sig)
+	case serveErr := <-errCh:
+		if serveErr != nil {
+			fmt.Fprintf(os.Stderr, "HTTP 服务异常退出: %v\n", serveErr)
+		}
+	}
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_ = httpSrv.Shutdown(shutdownCtx)
+	app.Shutdown(shutdownCtx)
+	fmt.Println("GeZi-Web 已安全退出。")
+}
+
+func buildAccessURL(listenAddr string) string {
+	host, port, err := net.SplitHostPort(listenAddr)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "初始化日志模块失败: %v\n", err)
-		os.Exit(1)
+		return "http://" + listenAddr
 	}
-	defer logs.Close()
-
-	tr := tlstransport.New(tlstransport.Config{})
-	defer tr.CloseIdleConnections()
-
-	logs.Info(fmt.Sprintf("GeZi-Web %s 启动就绪 (data-dir=%s, addr=%s, tls-backend=%s)",
-		Version, absDataDir, addr, tr.Backend()))
-	fmt.Printf("GeZi-Web %s 就绪 | data-dir=%s | addr=%s | tls=%s\n",
-		Version, absDataDir, addr, tr.Backend())
+	if host == "" || host == "0.0.0.0" || host == "::" {
+		host = "127.0.0.1"
+	}
+	if strings.Contains(host, ":") {
+		return fmt.Sprintf("http://[%s]:%s", host, port)
+	}
+	return fmt.Sprintf("http://%s:%s", host, port)
 }

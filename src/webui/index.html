@@ -1,0 +1,442 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="system">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>鸽子下载 · GeZi-Web</title>
+  <link rel="icon" type="image/png" href="/assets/logo.png">
+  <link rel="stylesheet" href="/assets/style.css">
+</head>
+<body>
+  <div class="app-shell">
+    <!-- 左侧精炼导航栏 -->
+    <aside class="sidebar">
+      <div class="brand">
+        <img src="/assets/logo.png" alt="GeZi Logo" class="brand-logo">
+        <div class="brand-meta">
+          <div class="brand-title">鸽子下载</div>
+          <div class="brand-sub" id="app-version">GeZi-Web</div>
+        </div>
+      </div>
+
+      <div class="speed-card" id="global-speed-card" title="所有下载任务 5 秒平滑总速度">
+        <div class="speed-card-label">实时总速度</div>
+        <div class="speed-card-val" id="global-speed">0 B/s</div>
+        <div class="speed-card-sub" id="global-conn-stat">空闲 · 0 连接</div>
+      </div>
+
+      <nav class="nav-list" id="nav-list">
+        <button class="nav-item active" data-view="download">
+          <span class="nav-icon">⬇</span>
+          <span class="nav-label">下载解析</span>
+        </button>
+        <button class="nav-item" data-view="tasks">
+          <span class="nav-icon">⚡</span>
+          <span class="nav-label">传输任务</span>
+          <span class="nav-badge hidden" id="nav-active-badge">0</span>
+        </button>
+        <button class="nav-item" data-view="library">
+          <span class="nav-icon">★</span>
+          <span class="nav-label">收藏与历史</span>
+        </button>
+        <button class="nav-item" data-view="accounts">
+          <span class="nav-icon">👤</span>
+          <span class="nav-label">账号管理</span>
+          <span class="nav-dot" id="nav-account-dot" title="登录状态"></span>
+        </button>
+        <button class="nav-item" data-view="settings">
+          <span class="nav-icon">⚙</span>
+          <span class="nav-label">设置与日志</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="account-mini" id="sidebar-account" data-view-jump="accounts">
+          <div class="avatar-circle" id="sidebar-avatar">?</div>
+          <div class="account-mini-info">
+            <div class="account-mini-name" id="sidebar-account-name">未登录夸克</div>
+            <div class="account-mini-sub" id="sidebar-account-space">点击扫码或导入 Cookie</div>
+          </div>
+        </div>
+        <div class="theme-switch" id="theme-switch" role="group" aria-label="主题切换">
+          <button class="theme-btn" data-theme-opt="system" title="跟随系统">自动</button>
+          <button class="theme-btn" data-theme-opt="light" title="浅色模式">浅色</button>
+          <button class="theme-btn" data-theme-opt="dark" title="深色模式">深色</button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- 主内容区 -->
+    <main class="main-area">
+      <!-- 1. 下载解析页 -->
+      <section class="view active" id="view-download">
+        <header class="view-header">
+          <div class="segmented" id="download-mode-switch">
+            <button class="seg-btn active" data-dl-tab="share">分享链接</button>
+            <button class="seg-btn" data-dl-tab="drive">我的网盘</button>
+          </div>
+          <div class="header-actions">
+            <span class="sse-pill" id="sse-status" title="实时事件通道状态">● 已连接</span>
+          </div>
+        </header>
+
+        <!-- 1A. 分享链接子面板 -->
+        <div class="subpanel active" id="subpanel-share">
+          <div class="card share-input-card" id="share-dropzone">
+            <div class="share-input-row">
+              <input id="share-url-input" type="text" class="input flex-1"
+                     placeholder="粘贴夸克分享链接或整段带提取码文案（也支持拖拽或 Cmd+V 粘贴二维码截图）…">
+              <input id="share-pwd-input" type="text" class="input pwd-input" placeholder="提取码(可选)">
+              <button class="btn btn-primary" id="btn-parse-share">解析链接</button>
+              <button class="btn btn-ghost" id="btn-qr-file" title="从本地图片识别分享二维码">识图二维码</button>
+              <input id="qr-image-input" type="file" accept="image/*" class="hidden">
+            </div>
+            <div class="share-hint-row">
+              <span class="muted">支持夸克分享链接与带口令文案自动提取；支持拖入或 <code>Cmd+V</code> 粘贴二维码图片</span>
+              <span class="muted" id="share-status-hint"></span>
+            </div>
+          </div>
+
+          <div class="card file-panel">
+            <div class="panel-toolbar">
+              <div class="breadcrumbs" id="share-breadcrumbs">
+                <span class="muted">请先解析一条分享链接</span>
+              </div>
+              <div class="toolbar-right">
+                <input id="share-search" type="search" class="input input-sm" placeholder="筛选当前目录…">
+                <button class="btn btn-sm btn-ghost" id="btn-share-fav-link" disabled>收藏链接</button>
+                <button class="btn btn-sm btn-ghost" id="btn-share-fav-file" disabled>收藏选中</button>
+              </div>
+            </div>
+
+            <div class="table-wrap">
+              <table class="file-table">
+                <thead>
+                  <tr>
+                    <th class="col-check"><input type="checkbox" id="share-check-all"></th>
+                    <th>名称</th>
+                    <th class="col-size">大小</th>
+                    <th class="col-type">类型</th>
+                  </tr>
+                </thead>
+                <tbody id="share-file-tbody">
+                  <tr><td colspan="4" class="empty-cell">暂无分享内容，在上方粘贴链接开始解析</td></tr>
+                </tbody>
+              </table>
+            </div>
+
+            <div class="action-bar" id="share-action-bar">
+              <div class="action-summary" id="share-selected-summary">未选择文件（按住 Shift 点击可连选）</div>
+              <div class="action-buttons">
+                <button class="btn btn-primary" id="btn-share-dl-auto" disabled>智能下载</button>
+                <button class="btn btn-secondary" id="btn-share-dl-free" disabled title="≤10MB 小文件免转存直接取链">免转存直下</button>
+                <button class="btn btn-secondary" id="btn-share-dl-save" disabled title="先转存到 /GeZi 取满速直链，下完自动清理">转存下载</button>
+                <button class="btn btn-ghost" id="btn-share-export" disabled>导出直链</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 1B. 我的网盘子面板 -->
+        <div class="subpanel" id="subpanel-drive">
+          <div class="pan-bar" id="drive-pan-bar">
+            <button class="pan-chip active" data-pan="quark">夸克网盘</button>
+            <button class="pan-chip disabled-pan" data-pan="uc">UC网盘 <span class="chip-tag">底座已预留</span></button>
+            <button class="pan-chip disabled-pan" data-pan="aliyun">阿里云盘 <span class="chip-tag">底座已预留</span></button>
+            <button class="pan-chip disabled-pan" data-pan="xunlei">迅雷云盘 <span class="chip-tag">底座已预留</span></button>
+            <div class="space-inline" id="drive-space-box">
+              <span class="muted" id="drive-space-text">容量未知</span>
+              <div class="space-bar"><div class="space-bar-fill" id="drive-space-fill" style="width:0%"></div></div>
+            </div>
+          </div>
+
+          <div class="card file-panel">
+            <div class="panel-toolbar">
+              <div class="breadcrumbs" id="drive-breadcrumbs">
+                <button class="crumb active" data-fid="0">全部文件</button>
+              </div>
+              <div class="toolbar-right">
+                <input id="drive-search" type="search" class="input input-sm" placeholder="筛选当前目录…">
+                <button class="btn btn-sm btn-ghost" id="btn-drive-refresh">刷新目录</button>
+              </div>
+            </div>
+
+            <div class="table-wrap">
+              <table class="file-table">
+                <thead>
+                  <tr>
+                    <th class="col-check"><input type="checkbox" id="drive-check-all"></th>
+                    <th>名称</th>
+                    <th class="col-size">大小</th>
+                    <th class="col-type">类型</th>
+                  </tr>
+                </thead>
+                <tbody id="drive-file-tbody">
+                  <tr><td colspan="4" class="empty-cell">请先在「账号管理」登录夸克账号后浏览我的网盘</td></tr>
+                </tbody>
+              </table>
+            </div>
+
+            <div class="action-bar">
+              <div class="action-summary" id="drive-selected-summary">未选择文件（按住 Shift 点击可连选）</div>
+              <div class="action-buttons">
+                <button class="btn btn-primary" id="btn-drive-download" disabled>下载选中</button>
+                <button class="btn btn-ghost" id="btn-drive-export" disabled>导出直链</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 2. 传输任务页 -->
+      <section class="view" id="view-tasks">
+        <header class="view-header">
+          <div class="segmented" id="task-filter-bar">
+            <button class="seg-btn active" data-task-filter="all">全部</button>
+            <button class="seg-btn" data-task-filter="active">进行中</button>
+            <button class="seg-btn" data-task-filter="paused">已暂停</button>
+            <button class="seg-btn" data-task-filter="completed">已完成</button>
+            <button class="seg-btn" data-task-filter="failed">失败</button>
+          </div>
+          <div class="header-actions">
+            <button class="btn btn-sm btn-ghost" id="btn-tasks-pause-all">全部暂停</button>
+            <button class="btn btn-sm btn-ghost" id="btn-tasks-resume-all">全部恢复</button>
+            <button class="btn btn-sm btn-ghost" id="btn-tasks-clear-done">清空已完成</button>
+            <button class="btn btn-sm btn-secondary" id="btn-open-outdir">打开下载目录</button>
+          </div>
+        </header>
+
+        <div class="task-list" id="task-list">
+          <div class="empty-state card">暂无传输任务，去「下载解析」添加文件吧</div>
+        </div>
+      </section>
+
+      <!-- 3. 收藏与历史页 -->
+      <section class="view" id="view-library">
+        <header class="view-header">
+          <div class="segmented" id="library-tab-bar">
+            <button class="seg-btn active" data-lib-tab="favorites">收藏夹</button>
+            <button class="seg-btn" data-lib-tab="shares">解析历史</button>
+            <button class="seg-btn" data-lib-tab="downloads">下载历史</button>
+          </div>
+          <div class="header-actions" id="library-actions">
+            <button class="btn btn-sm btn-secondary" id="btn-probe-favorites">批量检测有效性</button>
+            <button class="btn btn-sm btn-ghost hidden" id="btn-clear-share-history">清空解析历史</button>
+            <button class="btn btn-sm btn-ghost hidden" id="btn-clear-dl-history">清空下载历史</button>
+          </div>
+        </header>
+
+        <div class="subpanel active" id="subpanel-lib-favorites">
+          <div class="card list-card" id="favorites-list">
+            <div class="empty-cell">暂无收藏条目</div>
+          </div>
+        </div>
+        <div class="subpanel" id="subpanel-lib-shares">
+          <div class="card list-card" id="share-history-list">
+            <div class="empty-cell">暂无解析历史</div>
+          </div>
+        </div>
+        <div class="subpanel" id="subpanel-lib-downloads">
+          <div class="card list-card" id="dl-history-list">
+            <div class="empty-cell">暂无下载历史</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 4. 账号管理页 -->
+      <section class="view" id="view-accounts">
+        <header class="view-header">
+          <h2 class="view-title">账号管理</h2>
+          <div class="header-actions">
+            <button class="btn btn-primary" id="btn-open-qr-login">夸克 App 扫码登录</button>
+            <button class="btn btn-secondary" id="btn-open-cookie-login">粘贴 Cookie 登录</button>
+            <button class="btn btn-ghost" id="btn-validate-primary">校验当前账号</button>
+          </div>
+        </header>
+
+        <div class="card account-section">
+          <div class="section-head">
+            <div>
+              <h3>夸克网盘账号</h3>
+              <p class="muted">独立加密目录 <code>accounts/quark/</code>（AES-256-GCM · 0600），支持多账号无感切换与 __puus 自动续期</p>
+            </div>
+            <div class="account-space-badge" id="account-space-badge">未检测空间</div>
+          </div>
+          <div class="account-grid" id="quark-account-list">
+            <div class="empty-cell">暂无已保存夸克账号，点击右上角「夸克 App 扫码登录」或「粘贴 Cookie 登录」</div>
+          </div>
+        </div>
+
+        <div class="card account-section">
+          <div class="section-head">
+            <div>
+              <h3>其他网盘扩展位</h3>
+              <p class="muted">物理隔离目录与独立连接预算已在核心层预留，后续按需接入协议适配器</p>
+            </div>
+          </div>
+          <div class="pan-reserved-grid" id="reserved-pan-grid"></div>
+        </div>
+      </section>
+
+      <!-- 5. 设置与日志页 -->
+      <section class="view" id="view-settings">
+        <header class="view-header">
+          <h2 class="view-title">设置与运行日志</h2>
+          <div class="header-actions">
+            <button class="btn btn-primary" id="btn-save-settings">保存设置</button>
+          </div>
+        </header>
+
+        <div class="settings-grid">
+          <div class="card form-card">
+            <h3>下载与性能设置</h3>
+            <div class="form-row">
+              <label for="set-outdir">下载保存目录</label>
+              <div class="inline-field">
+                <input id="set-outdir" type="text" class="input flex-1">
+                <button class="btn btn-sm btn-ghost" id="btn-settings-open-dir" type="button">打开</button>
+              </div>
+            </div>
+
+            <div class="form-row">
+              <label for="set-concurrent">同时下载任务数 (1~16)</label>
+              <input id="set-concurrent" type="number" min="1" max="16" class="input input-num">
+            </div>
+
+            <div class="form-row">
+              <label>性能档位天花板</label>
+              <div class="tier-picker" id="tier-picker">
+                <button type="button" class="tier-btn tier-0" data-tier="0">
+                  <strong>标准</strong><span>最高 512 路</span>
+                </button>
+                <button type="button" class="tier-btn tier-1" data-tier="1">
+                  <strong>输出</strong><span>最高 1024 路</span>
+                </button>
+                <button type="button" class="tier-btn tier-2" data-tier="2">
+                  <strong>超载</strong><span>最高 3000 路</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="form-row">
+              <label for="set-threads-quark">夸克单任务并发连接数：<strong id="set-threads-label">256</strong></label>
+              <input id="set-threads-quark" type="range" min="16" max="512" step="16" class="range-slider">
+            </div>
+
+            <div class="switch-row">
+              <label>
+                <input id="set-autoclean" type="checkbox">
+                <span>下载完成/取消后自动清理网盘 <code>/GeZi</code> 临时转存副本</span>
+              </label>
+            </div>
+            <div class="switch-row">
+              <label>
+                <input id="set-strictverify" type="checkbox">
+                <span>严格哈希校验（下载完成后计算 SHA-256 / SHA-1 / MD5）</span>
+              </label>
+            </div>
+            <div class="switch-row">
+              <label>
+                <input id="set-proxy" type="checkbox">
+                <span>跟随系统代理（默认关闭直连，避免代理软件干扰 TLS 指纹）</span>
+              </label>
+            </div>
+          </div>
+
+          <div class="card log-card">
+            <div class="panel-toolbar">
+              <h3>运行日志（已自动脱敏）</h3>
+              <div class="toolbar-right">
+                <select id="log-level-filter" class="input input-sm">
+                  <option value="ALL">全部级别</option>
+                  <option value="INFO">INFO</option>
+                  <option value="WARN">WARN</option>
+                  <option value="ERROR">ERROR</option>
+                </select>
+                <input id="log-search" type="search" class="input input-sm" placeholder="过滤关键词…">
+                <button class="btn btn-sm btn-ghost" id="btn-copy-logs">复制</button>
+                <button class="btn btn-sm btn-ghost" id="btn-clear-logs">清空</button>
+              </div>
+            </div>
+            <div class="log-console" id="log-console"></div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- 模态框：夸克扫码登录 -->
+  <div class="modal-backdrop hidden" id="modal-qr">
+    <div class="modal modal-sm">
+      <div class="modal-header">
+        <h3>夸克 App 扫码登录</h3>
+        <button class="modal-close" data-close-modal="modal-qr">✕</button>
+      </div>
+      <div class="modal-body qr-modal-body">
+        <div class="qr-stage-box" id="qr-svg-box">正在申请登录二维码…</div>
+        <div class="qr-status-pill" id="qr-status-text">请使用手机夸克 App 扫一扫</div>
+        <button class="btn btn-ghost btn-sm" id="btn-qr-refresh">刷新二维码</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 模态框：粘贴 Cookie 登录 -->
+  <div class="modal-backdrop hidden" id="modal-cookie">
+    <div class="modal">
+      <div class="modal-header">
+        <h3>粘贴夸克 Cookie 登录</h3>
+        <button class="modal-close" data-close-modal="modal-cookie">✕</button>
+      </div>
+      <div class="modal-body">
+        <p class="muted tip-text">
+          在浏览器打开 <code>pan.quark.cn</code> 登录，按 <code>F12</code> → Network → 任选请求复制请求头里的 <code>Cookie</code>（需包含 <code>__puus</code> 或 <code>__pus</code>），也直接兼容 Cookie-Editor 导出的 JSON 数组。
+        </p>
+        <textarea id="cookie-input" class="textarea" rows="5" placeholder="粘贴原始 Cookie 字符串或 Cookie-Editor JSON…"></textarea>
+        <div class="form-row mt-8">
+          <label for="cookie-remark">备注名（可选）</label>
+          <input id="cookie-remark" type="text" class="input" placeholder="如：主力 SVIP 账号">
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-ghost" data-close-modal="modal-cookie">取消</button>
+        <button class="btn btn-primary" id="btn-submit-cookie">校验并保存</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 模态框：直链导出 -->
+  <div class="modal-backdrop hidden" id="modal-export">
+    <div class="modal modal-lg">
+      <div class="modal-header">
+        <h3>导出直链</h3>
+        <button class="modal-close" data-close-modal="modal-export">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="export-bar">
+          <div class="segmented" id="export-format-bar">
+            <button class="seg-btn active" data-fmt="plain">纯直链</button>
+            <button class="seg-btn" data-fmt="labeled">带文件名</button>
+            <button class="seg-btn" data-fmt="curl">curl</button>
+            <button class="seg-btn" data-fmt="aria2c">aria2c</button>
+            <button class="seg-btn" data-fmt="motrix">Motrix</button>
+          </div>
+          <label class="inline-check">
+            <input type="checkbox" id="export-redact">
+            <span>脱敏 Cookie</span>
+          </label>
+        </div>
+        <textarea id="export-output" class="textarea mono" rows="12" readonly></textarea>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-ghost" data-close-modal="modal-export">关闭</button>
+        <button class="btn btn-primary" id="btn-copy-export">一键复制</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast 提示栈 -->
+  <div class="toast-stack" id="toast-stack"></div>
+
+  <script src="/assets/app.js"></script>
+</body>
+</html>

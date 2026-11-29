@@ -220,6 +220,28 @@ func (s *Store) notify(e Entry) {
 	}
 }
 
+// Clear 清空内存环形日志缓冲并截断磁盘日志文件（保留 0600 权限）。
+func (s *Store) Clear() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.ring {
+		s.ring[i] = Entry{}
+	}
+	s.head = 0
+	s.count = 0
+	if !s.closed && s.file != nil {
+		_ = s.file.Close()
+		f, err := os.OpenFile(s.filePath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+		if err != nil {
+			s.file = nil
+			return err
+		}
+		_ = f.Chmod(0o600)
+		s.file = f
+	}
+	return nil
+}
+
 // Close 刷新并关闭底层日志文件句柄。幂等。
 func (s *Store) Close() error {
 	s.mu.Lock()

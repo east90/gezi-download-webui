@@ -208,6 +208,7 @@ func (c *DownloadController) bindPlanner(p *ChunkPlanner) {
 
 // Downloader 为融合分片下载器（共享传输层连接池与全局慢重连节流器）。
 type Downloader struct {
+	trMu         sync.RWMutex
 	transport    *tlstransport.Transport
 	reconnectGov *SpeedReconnectGovernor
 }
@@ -221,6 +222,22 @@ func NewDownloader(tr *tlstransport.Transport) *Downloader {
 		transport:    tr,
 		reconnectGov: NewSpeedReconnectGovernor(ReconnectWindow, MaxReconnectsPerWindow),
 	}
+}
+
+// SetTransport 热替换后续下载使用的底层传输层（如切换系统代理设置后立即生效）。
+func (d *Downloader) SetTransport(tr *tlstransport.Transport) {
+	if tr == nil {
+		return
+	}
+	d.trMu.Lock()
+	d.transport = tr
+	d.trMu.Unlock()
+}
+
+func (d *Downloader) getTransport() *tlstransport.Transport {
+	d.trMu.RLock()
+	defer d.trMu.RUnlock()
+	return d.transport
 }
 
 // Download 执行单个文件的完整下载生命周期：探测 -> 预分配 -> 续传加载/MP4 moov 预取 ->
@@ -402,7 +419,7 @@ func (d *Downloader) Download(ctx context.Context, job DownloadJob, ctrl *Downlo
 				totalBytes > int64(MP4HeadProbeBytes) &&
 				(LooksLikeMP4(job.Name) || LooksLikeMP4(job.Dest) || LooksLikeMP4(currentURL)) {
 				baseReq := buildChunkReq(job, currentURL, probe.Validator, chunkTimeout)
-				if info, ok := PrefetchMP4Moov(runCtx, d.transport, baseReq, totalBytes, storage, defaultMoovTimeout); ok {
+				if info, ok := PrefetchMP4Moov(runCtx, d.getTransport(), baseReq, totalBytes, storage, defaultMoovTimeout); ok {
 					moovPrefetched = true
 					logf("MP4 尾部 moov 预取成功：%s", info.String())
 				}
@@ -637,7 +654,7 @@ func (d *Downloader) probeURL(ctx context.Context, job DownloadJob, rawURL strin
 	req := buildChunkReq(job, rawURL, "", timeout)
 	req.Start = 0
 	req.End = 0
-	resp, err := d.transport.OpenChunk(ctx, req)
+	resp, err := d.getTransport().OpenChunk(ctx, req)
 	if err != nil {
 		return probeResult{}, err
 	}
@@ -931,7 +948,7 @@ func (d *Downloader) downloadOneChunk(
 	req.Start = reqStart
 	req.End = reqEnd
 
-	resp, err := d.transport.OpenChunk(ctx, req)
+	resp, err := d.getTransport().OpenChunk(ctx, req)
 	if err != nil {
 		if ctx.Err() != nil {
 			return chunkOutcomeCancelled, ctx.Err()
@@ -1065,7 +1082,7 @@ func (d *Downloader) runSingleStreamAttempt(
 	req.Start = 0
 	req.End = -1 // 不发送 Range 头
 
-	resp, err := d.transport.OpenChunk(ctx, req)
+	resp, err := d.getTransport().OpenChunk(ctx, req)
 	if err != nil {
 		return 0, err
 	}

@@ -269,6 +269,7 @@ func TestQuarkProbeShareThreeStatesAndExpandTree(t *testing.T) {
 
 	// 4) Unknown（关闭服务端模拟网络中断，绝不能误判为 Invalid）
 	tr.CloseIdleConnections()
+	srv.CloseClientConnections()
 	_ = ln.Close()
 	srv.Close()
 	clientNoRetry := quark.NewClient(quark.ClientOptions{
