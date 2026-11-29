@@ -45,9 +45,16 @@ type Settings struct {
 	LastBrowsePanKind provider.PanKind `json:"last_browse_pan_kind,omitempty"`
 }
 
+func defaultOutDir(dataDir string) string {
+	if v := strings.TrimSpace(os.Getenv("GEZI_DOWNLOAD_DIR")); v != "" {
+		return v
+	}
+	return filepath.Join(dataDir, "downloads")
+}
+
 // DefaultSettings 返回绑定到 dataDir 的安全默认配置。
 func DefaultSettings(dataDir string) Settings {
-	outDir := filepath.Join(dataDir, "downloads")
+	outDir := defaultOutDir(dataDir)
 	return Settings{
 		OutDir:          outDir,
 		ConcurrentTasks: defaultConcurrentTasks,
@@ -64,7 +71,7 @@ func DefaultSettings(dataDir string) Settings {
 // Normalize 规整越界字段并补齐缺省值。
 func (s *Settings) Normalize(dataDir string) {
 	if strings.TrimSpace(s.OutDir) == "" {
-		s.OutDir = filepath.Join(dataDir, "downloads")
+		s.OutDir = defaultOutDir(dataDir)
 	}
 	if s.ConcurrentTasks <= 0 {
 		s.ConcurrentTasks = defaultConcurrentTasks

@@ -120,6 +120,12 @@
 
   // ---------------- 首屏加载与 SSE 实时事件 ----------------
 
+  function applyPlatformCapabilities() {
+    const canReveal = !!(state.platform && state.platform.can_reveal);
+    $('btn-open-outdir')?.classList.toggle('hidden', !canReveal);
+    $('btn-settings-open-dir')?.classList.toggle('hidden', !canReveal);
+  }
+
   async function bootstrap() {
     try {
       const data = await api('GET', '/api/v1/bootstrap');
@@ -129,6 +135,7 @@
       state.pans = data.pans || [];
       $('app-version').textContent = state.version ? `v${state.version}` : 'GeZi-Web';
 
+      applyPlatformCapabilities();
       applySettingsToUI(state.settings);
       renderReservedPans();
       updateAccountState(data.accounts || [], data.primary_account, data.space);
@@ -676,8 +683,9 @@
       return '<div class="lane-cell"></div>';
     }).join('');
 
-    const canPlay = isVideoName(t.name) && (t.state === 'downloading' || t.state === 'paused' || t.state === 'completed');
-    const playTitle = state.platform.vlc_available ? '拉起本机 VLC 边下边播' : '尝试使用系统播放器打开';
+    const canPlay = !!(state.platform && state.platform.vlc_available) && isVideoName(t.name) && (t.state === 'downloading' || t.state === 'paused' || t.state === 'completed');
+    const canReveal = !!(state.platform && state.platform.can_reveal);
+    const playTitle = '拉起本机 VLC 边下边播';
     const speedDisplay = t.state === 'downloading' ? fmtSpeed(t.display_speed || t.speed) : '-';
 
     return `
@@ -698,7 +706,7 @@
             ${canPlay
               ? `<button class="btn btn-sm btn-play" data-task-act="play" data-id="${esc(t.id)}" title="${playTitle}">▶ 边下边播</button>`
               : ''}
-            ${t.state !== 'cancelled'
+            ${canReveal && t.state !== 'cancelled'
               ? `<button class="btn btn-sm btn-ghost" data-task-act="reveal" data-id="${esc(t.id)}">Finder 定位</button>`
               : ''}
             ${t.state === 'downloading' || t.state === 'queued' || t.state === 'paused'
@@ -861,9 +869,9 @@
               <span>${esc(r.path)}</span>
             </div>
           </div>
-          <div class="list-row-actions">
-            <button class="btn btn-sm btn-ghost" data-dlh-act="reveal" data-idx="${idx}">Finder 定位</button>
-          </div>
+          ${state.platform && state.platform.can_reveal
+            ? `<div class="list-row-actions"><button class="btn btn-sm btn-ghost" data-dlh-act="reveal" data-idx="${idx}">Finder 定位</button></div>`
+            : ''}
         </div>
       `).join('');
     }

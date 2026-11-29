@@ -16,6 +16,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	_ "time/tzdata"
 
 	"gezi/platform"
 	"gezi/server"
@@ -32,8 +33,8 @@ func main() {
 		showVersion bool
 	)
 
-	flag.StringVar(&addr, "addr", "127.0.0.1:8976", "WebUI 监听地址（默认仅监听本机回环 127.0.0.1:8976）")
-	flag.StringVar(&dataDir, "data-dir", "./runtime", "运行时数据目录（配置、密钥、账号、断点快照、日志与默认下载目录均收敛于此）")
+	flag.StringVar(&addr, "addr", envOrDefault("GEZI_ADDR", "127.0.0.1:8976"), "WebUI 监听地址（默认优先读取 GEZI_ADDR，否则 127.0.0.1:8976）")
+	flag.StringVar(&dataDir, "data-dir", envOrDefault("GEZI_DATA_DIR", "./runtime"), "运行时数据目录（默认优先读取 GEZI_DATA_DIR，否则 ./runtime）")
 	flag.BoolVar(&openBrowser, "open", false, "启动后自动在系统默认浏览器中打开 WebUI")
 	flag.BoolVar(&showVersion, "version", false, "打印版本信息并退出")
 	flag.Parse()
@@ -109,6 +110,13 @@ func main() {
 	_ = httpSrv.Shutdown(shutdownCtx)
 	app.Shutdown(shutdownCtx)
 	fmt.Println("GeZi-Web 已安全退出。")
+}
+
+func envOrDefault(key, fallback string) string {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		return v
+	}
+	return fallback
 }
 
 func buildAccessURL(listenAddr string) string {

@@ -1,0 +1,20 @@
+services:
+  gezi-web:
+    image: gezi-web:latest
+    container_name: gezi-web
+    restart: unless-stopped
+    # 可选：若希望下载文件归属群晖指定普通用户而非 root，可取消下行注释并替换为实际 UID:GID
+    # （在群晖 SSH 执行 `id <用户名>` 查看，常见首位管理员为 1026:100）
+    # user: "1026:100"
+    ports:
+      - "8976:8976"
+    environment:
+      - TZ=Asia/Shanghai
+      - GEZI_ADDR=0.0.0.0:8976
+      - GEZI_DATA_DIR=/config
+      - GEZI_DOWNLOAD_DIR=/downloads
+    volumes:
+      # 运行配置、加密账号凭据、断点快照与日志
+      - ./config:/config
+      # 下载保存目录：请按实际共享文件夹路径修改（例如 /volume1/downloads）
+      - /volume1/downloads:/downloads

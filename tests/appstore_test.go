@@ -171,3 +171,44 @@ func TestHistoryAndFavoriteStoresEncryptionAndCRUD(t *testing.T) {
 		t.Fatalf("unexpected favorites: %+v", allFavs)
 	}
 }
+
+func TestSettingsStoreEnvDownloadDir(t *testing.T) {
+	dir := t.TempDir()
+
+	// 未设置 GEZI_DOWNLOAD_DIR 时回退 <dataDir>/downloads
+	t.Setenv("GEZI_DOWNLOAD_DIR", "")
+	if got := appstore.DefaultSettings(dir).OutDir; got != filepath.Join(dir, "downloads") {
+		t.Fatalf("unset env OutDir = %q, want %q", got, filepath.Join(dir, "downloads"))
+	}
+
+	// 设置 GEZI_DOWNLOAD_DIR 时首次默认优先取该环境变量（容器内指向 /downloads）
+	t.Setenv("GEZI_DOWNLOAD_DIR", "/downloads")
+	st, err := appstore.NewSettingsStore(dir)
+	if err != nil {
+		t.Fatalf("NewSettingsStore: %v", err)
+	}
+	if got := st.Get().OutDir; got != "/downloads" {
+		t.Fatalf("env OutDir = %q, want /downloads", got)
+	}
+
+	// Normalize 对空 OutDir 同样回落到 GEZI_DOWNLOAD_DIR
+	s := st.Get()
+	s.OutDir = "   "
+	s.Normalize(dir)
+	if s.OutDir != "/downloads" {
+		t.Fatalf("normalized empty OutDir = %q, want /downloads", s.OutDir)
+	}
+
+	// 显式保存自定义目录后，重启重载不得被环境变量覆盖
+	custom := filepath.Join(dir, "custom_dl")
+	if _, err := st.Update(func(cfg *appstore.Settings) { cfg.OutDir = custom }); err != nil {
+		t.Fatalf("Update custom OutDir: %v", err)
+	}
+	st2, err := appstore.NewSettingsStore(dir)
+	if err != nil {
+		t.Fatalf("reload SettingsStore: %v", err)
+	}
+	if got := st2.Get().OutDir; got != custom {
+		t.Fatalf("reloaded custom OutDir = %q, want %q", got, custom)
+	}
+}
