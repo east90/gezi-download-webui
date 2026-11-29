@@ -19,10 +19,15 @@ import (
 	"gezi/engine"
 	"gezi/platform"
 	"gezi/provider"
-	"gezi/provider/quark"
+	"gezi/provider/aliyun"
 )
 
-// ---------------- 分享解析、目录浏览、下载与导出 ----------------
+type expandedItem struct {
+	Entry   provider.FileEntry
+	RelPath string
+}
+
+// ---------------- 四网盘分享解析、目录浏览、下载与导出 ----------------
 
 // POST /api/v1/share/parse
 func (s *HTTPServer) handleShareParse(w http.ResponseWriter, r *http.Request) {
@@ -36,36 +41,85 @@ func (s *HTTPServer) handleShareParse(w http.ResponseWriter, r *http.Request) {
 	}
 	ref, ok := provider.ParseShareURL(body.Text)
 	if !ok {
-		writeError(w, http.StatusBadRequest, "未识别到有效的网盘分享链接（请检查链接是否完整）")
+		writeError(w, http.StatusBadRequest, "未识别到有效的网盘分享链接（支持夸克 / UC / 阿里云盘 / 迅雷云盘）")
 		return
 	}
 	if strings.TrimSpace(body.Passcode) != "" {
 		ref.Passcode = strings.TrimSpace(body.Passcode)
 	}
-	if ref.Kind != provider.PanQuark {
-		writeError(w, http.StatusBadRequest, fmt.Sprintf("已识别为 %s 链接，当前版本优先开放夸克网盘，其他网盘协议适配层后续接入", ref.Kind.DisplayName()))
-		return
-	}
 
-	cl, _, err := s.app.getQuarkClient("")
-	if err != nil {
-		writeError(w, http.StatusUnauthorized, err.Error())
-		return
-	}
-	stoken, err := cl.GetStoken(r.Context(), ref.ShareID, ref.Passcode)
-	if err != nil {
-		writeError(w, http.StatusBadGateway, err.Error())
-		return
-	}
-	if stoken == "" {
-		writeError(w, http.StatusBadRequest, "分享链接已失效或提取码错误")
-		return
-	}
-	startFID := ref.StartFID
+	startFID := strings.TrimSpace(ref.StartFID)
 	if startFID == "" {
 		startFID = "0"
 	}
-	items, err := cl.ShareDetail(r.Context(), ref.ShareID, stoken, startFID)
+
+	var (
+		stoken string
+		items  []provider.FileEntry
+		err    error
+	)
+
+	switch ref.Kind {
+	case provider.PanQuark:
+		cl, _, gerr := s.app.getQuarkClient("")
+		if gerr != nil {
+			writeError(w, http.StatusUnauthorized, gerr.Error())
+			return
+		}
+		stoken, err = cl.GetStoken(r.Context(), ref.ShareID, ref.Passcode)
+		if err != nil {
+			writeError(w, http.StatusBadGateway, err.Error())
+			return
+		}
+		if stoken == "" {
+			writeError(w, http.StatusBadRequest, "分享链接已失效或提取码错误")
+			return
+		}
+		items, err = cl.ShareDetail(r.Context(), ref.ShareID, stoken, startFID)
+
+	case provider.PanUC:
+		cl, _, gerr := s.app.getUCClient("")
+		if gerr != nil {
+			writeError(w, http.StatusUnauthorized, gerr.Error())
+			return
+		}
+		stoken, err = cl.GetStoken(r.Context(), ref.ShareID, ref.Passcode)
+		if err != nil {
+			writeError(w, http.StatusBadGateway, err.Error())
+			return
+		}
+		if stoken == "" {
+			writeError(w, http.StatusBadRequest, "UC 分享链接已失效或提取码错误")
+			return
+		}
+		items, err = cl.ShareDetail(r.Context(), ref.ShareID, stoken, startFID)
+
+	case provider.PanAliyun:
+		cl, _, gerr := s.app.getAliyunClient("")
+		if gerr != nil {
+			writeError(w, http.StatusUnauthorized, gerr.Error())
+			return
+		}
+		stoken, err = cl.GetShareToken(r.Context(), ref.ShareID, ref.Passcode)
+		if err != nil {
+			writeError(w, http.StatusBadGateway, err.Error())
+			return
+		}
+		items, err = cl.ListShareWithToken(r.Context(), ref.ShareID, stoken, startFID)
+
+	case provider.PanXunlei:
+		cl, _, gerr := s.app.getXunleiClient("")
+		if gerr != nil {
+			writeError(w, http.StatusUnauthorized, gerr.Error())
+			return
+		}
+		items, err = cl.ListShare(r.Context(), *ref, startFID)
+
+	default:
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("不支持的网盘类型: %s", ref.Kind))
+		return
+	}
+
 	if err != nil {
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
@@ -92,13 +146,15 @@ func (s *HTTPServer) handleShareParse(w http.ResponseWriter, r *http.Request) {
 		IsFolder: isFolder,
 		PanKind:  ref.Kind,
 	})
-	s.app.logs.Info(fmt.Sprintf("解析夸克分享 %s 成功，共 %d 项", ref.ShareID, len(items)))
+	s.app.logs.Info(fmt.Sprintf("解析%s分享 %s 成功，共 %d 项", ref.Kind.DisplayName(), ref.ShareID, len(items)))
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":     true,
-		"ref":    ref,
-		"stoken": stoken,
-		"items":  items,
+		"ok":           true,
+		"ref":          ref,
+		"pan_name":     ref.Kind.DisplayName(),
+		"capabilities": provider.CapabilitiesOf(ref.Kind),
+		"stoken":       stoken,
+		"items":        items,
 	})
 }
 
@@ -113,20 +169,77 @@ func (s *HTTPServer) handleShareDir(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	cl, _, err := s.app.getQuarkClient("")
-	if err != nil {
-		writeError(w, http.StatusUnauthorized, err.Error())
-		return
+	kind := body.Ref.Kind
+	if !kind.Valid() {
+		kind = provider.PanQuark
+		body.Ref.Kind = kind
 	}
-	stoken := strings.TrimSpace(body.Stoken)
-	if stoken == "" {
-		stoken, err = cl.GetStoken(r.Context(), body.Ref.ShareID, body.Ref.Passcode)
-		if err != nil {
-			writeError(w, http.StatusBadGateway, err.Error())
+
+	var (
+		stoken = strings.TrimSpace(body.Stoken)
+		items  []provider.FileEntry
+		err    error
+	)
+
+	switch kind {
+	case provider.PanQuark:
+		cl, _, gerr := s.app.getQuarkClient("")
+		if gerr != nil {
+			writeError(w, http.StatusUnauthorized, gerr.Error())
 			return
 		}
+		if stoken == "" {
+			stoken, err = cl.GetStoken(r.Context(), body.Ref.ShareID, body.Ref.Passcode)
+			if err != nil {
+				writeError(w, http.StatusBadGateway, err.Error())
+				return
+			}
+		}
+		items, err = cl.ShareDetail(r.Context(), body.Ref.ShareID, stoken, body.ParentFID)
+
+	case provider.PanUC:
+		cl, _, gerr := s.app.getUCClient("")
+		if gerr != nil {
+			writeError(w, http.StatusUnauthorized, gerr.Error())
+			return
+		}
+		if stoken == "" {
+			stoken, err = cl.GetStoken(r.Context(), body.Ref.ShareID, body.Ref.Passcode)
+			if err != nil {
+				writeError(w, http.StatusBadGateway, err.Error())
+				return
+			}
+		}
+		items, err = cl.ShareDetail(r.Context(), body.Ref.ShareID, stoken, body.ParentFID)
+
+	case provider.PanAliyun:
+		cl, _, gerr := s.app.getAliyunClient("")
+		if gerr != nil {
+			writeError(w, http.StatusUnauthorized, gerr.Error())
+			return
+		}
+		if stoken == "" {
+			stoken, err = cl.GetShareToken(r.Context(), body.Ref.ShareID, body.Ref.Passcode)
+			if err != nil {
+				writeError(w, http.StatusBadGateway, err.Error())
+				return
+			}
+		}
+		items, err = cl.ListShareWithToken(r.Context(), body.Ref.ShareID, stoken, body.ParentFID)
+
+	case provider.PanXunlei:
+		cl, _, gerr := s.app.getXunleiClient("")
+		if gerr != nil {
+			writeError(w, http.StatusUnauthorized, gerr.Error())
+			return
+		}
+		items, err = cl.ListShare(r.Context(), body.Ref, body.ParentFID)
+
+	default:
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("不支持的网盘类型: %s", kind))
+		return
 	}
-	items, err := cl.ShareDetail(r.Context(), body.Ref.ShareID, stoken, body.ParentFID)
+
 	if err != nil {
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
@@ -154,27 +267,24 @@ func (s *HTTPServer) handleShareDownload(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusBadRequest, "请至少选择一个文件或文件夹")
 		return
 	}
-	cl, accKey, err := s.app.getQuarkClient("")
-	if err != nil {
-		writeError(w, http.StatusUnauthorized, err.Error())
-		return
-	}
-	stoken := strings.TrimSpace(body.Stoken)
-	if stoken == "" {
-		stoken, err = cl.GetStoken(r.Context(), body.Ref.ShareID, body.Ref.Passcode)
-		if err != nil || stoken == "" {
-			if err == nil {
-				err = fmt.Errorf("未取到分享凭证")
-			}
-			writeError(w, http.StatusBadGateway, err.Error())
-			return
-		}
+	kind := body.Ref.Kind
+	if !kind.Valid() {
+		kind = provider.PanQuark
+		body.Ref.Kind = kind
 	}
 
-	// 递归展开所有选中的文件夹，生成带相对目录路径的扁平文件清单
-	expanded, err := cl.ExpandShareTree(r.Context(), body.Ref.ShareID, stoken, body.Entries)
+	mode := strings.ToLower(strings.TrimSpace(body.Mode))
+	if mode == "" {
+		mode = "auto"
+	}
+	if kind == provider.PanXunlei && mode == "transfer_free" {
+		writeError(w, http.StatusBadRequest, "迅雷云盘官方协议不支持免转存直取，请使用智能下载或转存下载（将自动转存至 /GeZi 并在下载完成后自动清理）")
+		return
+	}
+
+	expanded, accKey, stoken, cookieStr, statusCode, err := s.expandShareSelection(r.Context(), body.Ref, body.Stoken, body.Entries)
 	if err != nil {
-		writeError(w, http.StatusBadGateway, err.Error())
+		writeError(w, statusCode, err.Error())
 		return
 	}
 	if len(expanded) == 0 {
@@ -182,68 +292,30 @@ func (s *HTTPServer) handleShareDownload(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	mode := strings.ToLower(strings.TrimSpace(body.Mode))
-	if mode == "" {
-		mode = "auto"
-	}
-
-	prof := provider.ProfileFor(provider.PanQuark)
+	prof := provider.ProfileFor(kind)
 	extra := make(map[string]string)
 	prof.ApplyHeaders(extra)
 
 	enqueued := make([]engine.TaskRecord, 0, len(expanded))
 	for _, ef := range expanded {
-		var (
-			dlURL    string
-			storedID string
-			source   engine.TaskSource
-			entry    = ef.Entry
-		)
-
-		tryFree := mode == "transfer_free" || (mode == "auto" && entry.Size > 0 && entry.Size <= TransferFreeMaxBytes)
-		if tryFree {
-			if links, ferr := cl.GetShareDownload(r.Context(), []string{entry.FID}, []string{entry.Token}, body.Ref.ShareID, stoken); ferr == nil && len(links) > 0 && links[0].DownloadURL != "" {
-				dlURL = links[0].DownloadURL
-				source = engine.SourceShareFree
-				mergeLinkHashes(&entry, links[0])
-			} else if mode == "transfer_free" {
-				msg := "免转存取链失败（夸克通常仅允许 ≤10MB 文件免转存，请尝试智能下载或转存下载）"
-				if ferr != nil {
-					msg += "：" + ferr.Error()
-				}
-				writeError(w, http.StatusBadGateway, msg)
-				return
-			}
+		entry := ef.Entry
+		dlURL, storedID, source, ferr := s.resolveShareDownloadItem(r.Context(), body.Ref, stoken, &entry, mode)
+		if ferr != nil {
+			writeError(w, http.StatusBadGateway, ferr.Error())
+			return
 		}
 
-		if dlURL == "" {
-			saved, serr := cl.SaveAndGetLinks(r.Context(), body.Ref, []provider.FileEntry{entry})
-			if serr != nil {
-				writeError(w, http.StatusBadGateway, serr.Error())
-				return
-			}
-			if len(saved.Links) == 0 || saved.Links[0].DownloadURL == "" {
-				writeError(w, http.StatusBadGateway, fmt.Sprintf("文件 %s 转存后未返回有效直链", entry.Name))
-				return
-			}
-			dlURL = saved.Links[0].DownloadURL
-			storedID = saved.Links[0].StoredID
-			source = engine.SourceShareSaved
-			mergeLinkHashes(&entry, saved.Links[0])
-		}
-
-		relDir := splitRelDir(ef.RelPath)
 		rec, qerr := s.app.scheduler.Enqueue(engine.EnqueueRequest{
 			Name:         entry.Name,
-			RelDir:       relDir,
-			PanKind:      provider.PanQuark,
+			RelDir:       splitRelDir(ef.RelPath),
+			PanKind:      kind,
 			AccountKey:   accKey,
 			Source:       source,
 			ShareRef:     body.Ref,
 			File:         entry,
 			StoredID:     storedID,
 			DirectURL:    dlURL,
-			Cookie:       cl.CookieString(),
+			Cookie:       cookieStr,
 			UserAgent:    prof.DownloadUserAgent,
 			Referer:      prof.Referer,
 			Origin:       prof.Origin,
@@ -256,7 +328,7 @@ func (s *HTTPServer) handleShareDownload(w http.ResponseWriter, r *http.Request)
 		enqueued = append(enqueued, rec)
 	}
 
-	s.app.logs.Info(fmt.Sprintf("已入队 %d 个夸克分享下载任务（mode=%s）", len(enqueued), mode))
+	s.app.logs.Info(fmt.Sprintf("已入队 %d 个%s分享下载任务（mode=%s）", len(enqueued), kind.DisplayName(), mode))
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":    true,
 		"count": len(enqueued),
@@ -277,46 +349,29 @@ func (s *HTTPServer) handleShareExport(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	cl, _, err := s.app.getQuarkClient("")
-	if err != nil {
-		writeError(w, http.StatusUnauthorized, err.Error())
-		return
+	kind := body.Ref.Kind
+	if !kind.Valid() {
+		kind = provider.PanQuark
+		body.Ref.Kind = kind
 	}
-	stoken := strings.TrimSpace(body.Stoken)
-	if stoken == "" {
-		stoken, err = cl.GetStoken(r.Context(), body.Ref.ShareID, body.Ref.Passcode)
-		if err != nil {
-			writeError(w, http.StatusBadGateway, err.Error())
-			return
-		}
-	}
-	expanded, err := cl.ExpandShareTree(r.Context(), body.Ref.ShareID, stoken, body.Entries)
+
+	expanded, _, stoken, cookieStr, statusCode, err := s.expandShareSelection(r.Context(), body.Ref, body.Stoken, body.Entries)
 	if err != nil {
-		writeError(w, http.StatusBadGateway, err.Error())
+		writeError(w, statusCode, err.Error())
 		return
 	}
 
 	items := make([]export.Item, 0, len(expanded))
 	for _, ef := range expanded {
-		var u string
-		if ef.Entry.Size > 0 && ef.Entry.Size <= TransferFreeMaxBytes {
-			if links, err := cl.GetShareDownload(r.Context(), []string{ef.Entry.FID}, []string{ef.Entry.Token}, body.Ref.ShareID, stoken); err == nil && len(links) > 0 {
-				u = links[0].DownloadURL
-			}
-		}
-		if u == "" {
-			if saved, err := cl.SaveAndGetLinks(r.Context(), body.Ref, []provider.FileEntry{ef.Entry}); err == nil && len(saved.Links) > 0 {
-				u = saved.Links[0].DownloadURL
-			}
-		}
-		if u != "" {
-			items = append(items, export.Item{URL: u, OutputPath: ef.RelPath})
+		entry := ef.Entry
+		if dlURL, _, _, rerr := s.resolveShareDownloadItem(r.Context(), body.Ref, stoken, &entry, "auto"); rerr == nil && dlURL != "" {
+			items = append(items, export.Item{URL: dlURL, OutputPath: ef.RelPath})
 		}
 	}
 
 	content := export.Build(items, export.Options{
-		Kind:         provider.PanQuark,
-		Cookie:       cl.CookieString(),
+		Kind:         kind,
+		Cookie:       cookieStr,
 		RedactCookie: body.RedactCookie,
 	}, parseExportFormat(body.Format))
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -326,42 +381,341 @@ func (s *HTTPServer) handleShareExport(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// ---------------- 我的网盘浏览、下载与导出 ----------------
+func (s *HTTPServer) expandShareSelection(
+	ctx context.Context,
+	ref provider.ShareRef,
+	stoken string,
+	entries []provider.FileEntry,
+) ([]expandedItem, string, string, string, int, error) {
+	stoken = strings.TrimSpace(stoken)
+	switch ref.Kind {
+	case provider.PanQuark:
+		cl, accKey, err := s.app.getQuarkClient("")
+		if err != nil {
+			return nil, "", "", "", http.StatusUnauthorized, err
+		}
+		if stoken == "" {
+			stoken, err = cl.GetStoken(ctx, ref.ShareID, ref.Passcode)
+			if err != nil || stoken == "" {
+				if err == nil {
+					err = fmt.Errorf("未取到夸克分享凭证")
+				}
+				return nil, "", "", "", http.StatusBadGateway, err
+			}
+		}
+		raw, err := cl.ExpandShareTree(ctx, ref.ShareID, stoken, entries)
+		if err != nil {
+			return nil, "", "", "", http.StatusBadGateway, err
+		}
+		out := make([]expandedItem, 0, len(raw))
+		for _, ef := range raw {
+			out = append(out, expandedItem{Entry: ef.Entry, RelPath: ef.RelPath})
+		}
+		return out, accKey, stoken, cl.CookieString(), http.StatusOK, nil
 
-// GET /api/v1/drive/list?kind=quark&parent_id=0
+	case provider.PanUC:
+		cl, accKey, err := s.app.getUCClient("")
+		if err != nil {
+			return nil, "", "", "", http.StatusUnauthorized, err
+		}
+		if stoken == "" {
+			stoken, err = cl.GetStoken(ctx, ref.ShareID, ref.Passcode)
+			if err != nil || stoken == "" {
+				if err == nil {
+					err = fmt.Errorf("未取到 UC 分享凭证")
+				}
+				return nil, "", "", "", http.StatusBadGateway, err
+			}
+		}
+		raw, err := cl.ExpandShareTree(ctx, ref.ShareID, stoken, entries)
+		if err != nil {
+			return nil, "", "", "", http.StatusBadGateway, err
+		}
+		out := make([]expandedItem, 0, len(raw))
+		for _, ef := range raw {
+			out = append(out, expandedItem{Entry: ef.Entry, RelPath: ef.RelPath})
+		}
+		return out, accKey, stoken, cl.CookieString(), http.StatusOK, nil
+
+	case provider.PanAliyun:
+		cl, accKey, err := s.app.getAliyunClient("")
+		if err != nil {
+			return nil, "", "", "", http.StatusUnauthorized, err
+		}
+		raw, err := cl.ExpandShareTree(ctx, ref, entries)
+		if err != nil {
+			return nil, "", "", "", http.StatusBadGateway, err
+		}
+		out := make([]expandedItem, 0, len(raw))
+		for _, ef := range raw {
+			out = append(out, expandedItem{Entry: ef.Entry, RelPath: ef.RelPath})
+		}
+		return out, accKey, stoken, "", http.StatusOK, nil
+
+	case provider.PanXunlei:
+		cl, accKey, err := s.app.getXunleiClient("")
+		if err != nil {
+			return nil, "", "", "", http.StatusUnauthorized, err
+		}
+		raw, err := cl.ExpandShareTree(ctx, ref, entries)
+		if err != nil {
+			return nil, "", "", "", http.StatusBadGateway, err
+		}
+		out := make([]expandedItem, 0, len(raw))
+		for _, ef := range raw {
+			out = append(out, expandedItem{Entry: ef.Entry, RelPath: ef.RelPath})
+		}
+		return out, accKey, stoken, "", http.StatusOK, nil
+
+	default:
+		return nil, "", "", "", http.StatusBadRequest, fmt.Errorf("不支持的网盘类型: %s", ref.Kind)
+	}
+}
+
+func (s *HTTPServer) resolveShareDownloadItem(
+	ctx context.Context,
+	ref provider.ShareRef,
+	stoken string,
+	entry *provider.FileEntry,
+	mode string,
+) (dlURL string, storedID string, source engine.TaskSource, err error) {
+	switch ref.Kind {
+	case provider.PanQuark:
+		cl, _, gerr := s.app.getQuarkClient("")
+		if gerr != nil {
+			return "", "", "", gerr
+		}
+		tryFree := mode == "transfer_free" || (mode == "auto" && entry.Size > 0 && entry.Size <= TransferFreeMaxBytes)
+		if tryFree {
+			if links, ferr := cl.GetShareDownload(ctx, []string{entry.FID}, []string{entry.Token}, ref.ShareID, stoken); ferr == nil && len(links) > 0 && links[0].DownloadURL != "" {
+				mergeLinkHashes(entry, links[0])
+				return links[0].DownloadURL, "", engine.SourceShareFree, nil
+			} else if mode == "transfer_free" {
+				msg := "免转存取链失败（夸克通常仅允许 ≤10MB 文件免转存，请尝试智能下载或转存下载）"
+				if ferr != nil {
+					msg += "：" + ferr.Error()
+				}
+				return "", "", "", fmt.Errorf("%s", msg)
+			}
+		}
+		saved, serr := cl.SaveAndGetLinks(ctx, ref, []provider.FileEntry{*entry})
+		if serr != nil {
+			return "", "", "", serr
+		}
+		if len(saved.Links) == 0 || saved.Links[0].DownloadURL == "" {
+			return "", "", "", fmt.Errorf("文件 %s 转存后未返回有效直链", entry.Name)
+		}
+		mergeLinkHashes(entry, saved.Links[0])
+		return saved.Links[0].DownloadURL, saved.Links[0].StoredID, engine.SourceShareSaved, nil
+
+	case provider.PanUC:
+		cl, _, gerr := s.app.getUCClient("")
+		if gerr != nil {
+			return "", "", "", gerr
+		}
+		// UC 免转存无 10MB 限制：auto / transfer_free 均优先走三入口择优免转存，失败再降级转存 /GeZi
+		if mode != "save" {
+			if links, ferr := cl.GetShareDownload(ctx, []string{entry.FID}, []string{entry.Token}, ref.ShareID, stoken); ferr == nil && len(links) > 0 && links[0].DownloadURL != "" {
+				mergeLinkHashes(entry, links[0])
+				return links[0].DownloadURL, "", engine.SourceShareFree, nil
+			} else if mode == "transfer_free" {
+				msg := "UC 免转存取链失败，请尝试智能下载或转存下载"
+				if ferr != nil {
+					msg += "：" + ferr.Error()
+				}
+				return "", "", "", fmt.Errorf("%s", msg)
+			}
+		}
+		saved, serr := cl.SaveAndGetLinks(ctx, ref, []provider.FileEntry{*entry})
+		if serr != nil {
+			return "", "", "", serr
+		}
+		if len(saved.Links) == 0 || saved.Links[0].DownloadURL == "" {
+			return "", "", "", fmt.Errorf("UC 文件 %s 转存后未返回有效直链", entry.Name)
+		}
+		mergeLinkHashes(entry, saved.Links[0])
+		return saved.Links[0].DownloadURL, saved.Links[0].StoredID, engine.SourceShareSaved, nil
+
+	case provider.PanAliyun:
+		cl, _, gerr := s.app.getAliyunClient("")
+		if gerr != nil {
+			return "", "", "", gerr
+		}
+		var (
+			links []provider.DownloadLink
+			lerr  error
+		)
+		if mode == "save" {
+			links, lerr = cl.SaveAndGetLinks(ctx, ref, []provider.FileEntry{*entry})
+		} else {
+			// auto / transfer_free: 先免转存，遇 410 自动降级转存 /GeZi/t_xxx（带 StoredID）
+			links, lerr = cl.GetShareDownloadLinks(ctx, ref, []provider.FileEntry{*entry})
+		}
+		if lerr != nil {
+			return "", "", "", lerr
+		}
+		if len(links) == 0 || links[0].DownloadURL == "" {
+			return "", "", "", fmt.Errorf("阿里云盘文件 %s 未返回有效直链", entry.Name)
+		}
+		mergeLinkHashes(entry, links[0])
+		src := engine.SourceShareFree
+		if links[0].StoredID != "" || mode == "save" {
+			src = engine.SourceShareSaved
+		}
+		return links[0].DownloadURL, links[0].StoredID, src, nil
+
+	case provider.PanXunlei:
+		cl, _, gerr := s.app.getXunleiClient("")
+		if gerr != nil {
+			return "", "", "", gerr
+		}
+		links, lerr := cl.SaveAndGetLinks(ctx, ref, []provider.FileEntry{*entry})
+		if lerr != nil {
+			return "", "", "", lerr
+		}
+		if len(links) == 0 || links[0].DownloadURL == "" {
+			return "", "", "", fmt.Errorf("迅雷云盘文件 %s 转存后未返回有效直链", entry.Name)
+		}
+		mergeLinkHashes(entry, links[0])
+		return links[0].DownloadURL, links[0].StoredID, engine.SourceShareSaved, nil
+
+	default:
+		return "", "", "", fmt.Errorf("不支持的网盘类型: %s", ref.Kind)
+	}
+}
+
+// ---------------- 四网盘「我的网盘」浏览、下载与导出 ----------------
+
+func resolveAliyunDriveID(ctx context.Context, cl *aliyun.Client, driveType string) (driveID string, actualType string, err error) {
+	if cl.OwnDriveID() == "" {
+		if _, _, verr := cl.Validate(ctx); verr != nil {
+			return "", "", verr
+		}
+	}
+	dt := strings.ToLower(strings.TrimSpace(driveType))
+	if dt == "backup" {
+		if cl.DriveID() != "" {
+			return cl.DriveID(), "backup", nil
+		}
+		if cl.ResourceDriveID() != "" {
+			return cl.ResourceDriveID(), "resource", nil
+		}
+	} else {
+		if cl.ResourceDriveID() != "" {
+			return cl.ResourceDriveID(), "resource", nil
+		}
+		if cl.DriveID() != "" {
+			return cl.DriveID(), "backup", nil
+		}
+	}
+	return "", "", fmt.Errorf("阿里云盘未取到盘 ID（请先验证登录态）")
+}
+
+// GET /api/v1/drive/list?kind=quark|uc|aliyun|xunlei&parent_id=0&drive_type=resource|backup
 func (s *HTTPServer) handleDriveList(w http.ResponseWriter, r *http.Request) {
 	kind := parseKindQuery(r.URL.Query().Get("kind"))
-	if kind != provider.PanQuark {
-		writeError(w, http.StatusBadRequest, fmt.Sprintf("%s 协议底座已预留，当前版本开放夸克网盘浏览", kind.DisplayName()))
-		return
-	}
 	parentID := strings.TrimSpace(r.URL.Query().Get("parent_id"))
 	if parentID == "" {
 		parentID = "0"
 	}
-	cl, _, err := s.app.getQuarkClient("")
-	if err != nil {
-		writeError(w, http.StatusUnauthorized, err.Error())
-		return
+
+	switch kind {
+	case provider.PanQuark:
+		cl, _, err := s.app.getQuarkClient("")
+		if err != nil {
+			writeError(w, http.StatusUnauthorized, err.Error())
+			return
+		}
+		items, err := cl.ListDir(r.Context(), parentID, 40)
+		if err != nil {
+			writeError(w, http.StatusBadGateway, err.Error())
+			return
+		}
+		sp, _ := cl.GetCapacity(r.Context())
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":    true,
+			"kind":  kind,
+			"items": items,
+			"space": sp,
+		})
+
+	case provider.PanUC:
+		cl, _, err := s.app.getUCClient("")
+		if err != nil {
+			writeError(w, http.StatusUnauthorized, err.Error())
+			return
+		}
+		items, err := cl.ListOwnDir(r.Context(), parentID)
+		if err != nil {
+			writeError(w, http.StatusBadGateway, err.Error())
+			return
+		}
+		sp, _ := cl.GetSpace(r.Context())
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":    true,
+			"kind":  kind,
+			"items": items,
+			"space": sp,
+		})
+
+	case provider.PanAliyun:
+		cl, _, err := s.app.getAliyunClient("")
+		if err != nil {
+			writeError(w, http.StatusUnauthorized, err.Error())
+			return
+		}
+		driveID, actualType, derr := resolveAliyunDriveID(r.Context(), cl, r.URL.Query().Get("drive_type"))
+		if derr != nil {
+			writeError(w, http.StatusBadGateway, derr.Error())
+			return
+		}
+		items, err := cl.ListOwnDirInDrive(r.Context(), driveID, parentID)
+		if err != nil {
+			writeError(w, http.StatusBadGateway, err.Error())
+			return
+		}
+		sp, _ := cl.GetSpace(r.Context())
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":                true,
+			"kind":              kind,
+			"drive_type":        actualType,
+			"drive_id":          driveID,
+			"resource_drive_id": cl.ResourceDriveID(),
+			"backup_drive_id":   cl.DriveID(),
+			"items":             items,
+			"space":             sp,
+		})
+
+	case provider.PanXunlei:
+		cl, _, err := s.app.getXunleiClient("")
+		if err != nil {
+			writeError(w, http.StatusUnauthorized, err.Error())
+			return
+		}
+		items, err := cl.ListOwnDir(r.Context(), parentID)
+		if err != nil {
+			writeError(w, http.StatusBadGateway, err.Error())
+			return
+		}
+		sp, _ := cl.GetSpace(r.Context())
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":    true,
+			"kind":  kind,
+			"items": items,
+			"space": sp,
+		})
+
+	default:
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("不支持的网盘类型: %s", kind))
 	}
-	items, err := cl.ListDir(r.Context(), parentID, 40)
-	if err != nil {
-		writeError(w, http.StatusBadGateway, err.Error())
-		return
-	}
-	sp, _ := cl.GetCapacity(r.Context())
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":    true,
-		"items": items,
-		"space": sp,
-	})
 }
 
 // POST /api/v1/drive/download
 func (s *HTTPServer) handleDriveDownload(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Kind    string               `json:"kind"`
-		Entries []provider.FileEntry `json:"entries"`
+		Kind      string               `json:"kind"`
+		DriveType string               `json:"drive_type"`
+		Entries   []provider.FileEntry `json:"entries"`
 	}
 	if err := decodeJSON(w, r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -371,14 +725,11 @@ func (s *HTTPServer) handleDriveDownload(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusBadRequest, "请至少选择一个文件或文件夹")
 		return
 	}
-	cl, accKey, err := s.app.getQuarkClient("")
+	kind := parseKindQuery(body.Kind)
+
+	expanded, accKey, cookieStr, driveID, statusCode, err := s.expandOwnSelection(r.Context(), kind, body.DriveType, body.Entries)
 	if err != nil {
-		writeError(w, http.StatusUnauthorized, err.Error())
-		return
-	}
-	expanded, err := cl.ExpandOwnTree(r.Context(), body.Entries)
-	if err != nil {
-		writeError(w, http.StatusBadGateway, err.Error())
+		writeError(w, statusCode, err.Error())
 		return
 	}
 	if len(expanded) == 0 {
@@ -386,31 +737,32 @@ func (s *HTTPServer) handleDriveDownload(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	prof := provider.ProfileFor(provider.PanQuark)
+	prof := provider.ProfileFor(kind)
 	extra := make(map[string]string)
 	prof.ApplyHeaders(extra)
 
 	enqueued := make([]engine.TaskRecord, 0, len(expanded))
 	for _, ef := range expanded {
-		links, err := cl.GetDownload(r.Context(), []string{ef.Entry.FID})
-		if err != nil || len(links) == 0 || links[0].DownloadURL == "" {
-			if err == nil {
-				err = fmt.Errorf("文件 %s 未返回有效直链", ef.Entry.Name)
-			}
-			writeError(w, http.StatusBadGateway, err.Error())
+		entry := ef.Entry
+		dl, derr := s.resolveOwnDownloadItem(r.Context(), kind, driveID, entry)
+		if derr != nil {
+			writeError(w, http.StatusBadGateway, derr.Error())
 			return
 		}
-		entry := ef.Entry
-		mergeLinkHashes(&entry, links[0])
+		mergeLinkHashes(&entry, dl)
+		if kind == provider.PanAliyun && driveID != "" {
+			// 记录盘 ID（资源盘/备份盘），供下载中断后 ResolveLink 重取直链时使用同一盘
+			entry.Token = driveID
+		}
 		rec, qerr := s.app.scheduler.Enqueue(engine.EnqueueRequest{
 			Name:         entry.Name,
 			RelDir:       splitRelDir(ef.RelPath),
-			PanKind:      provider.PanQuark,
+			PanKind:      kind,
 			AccountKey:   accKey,
 			Source:       engine.SourceOwn,
 			File:         entry,
-			DirectURL:    links[0].DownloadURL,
-			Cookie:       cl.CookieString(),
+			DirectURL:    dl.DownloadURL,
+			Cookie:       cookieStr,
 			UserAgent:    prof.DownloadUserAgent,
 			Referer:      prof.Referer,
 			Origin:       prof.Origin,
@@ -422,7 +774,7 @@ func (s *HTTPServer) handleDriveDownload(w http.ResponseWriter, r *http.Request)
 		}
 		enqueued = append(enqueued, rec)
 	}
-	s.app.logs.Info(fmt.Sprintf("已入队 %d 个我的网盘下载任务", len(enqueued)))
+	s.app.logs.Info(fmt.Sprintf("已入队 %d 个%s自有网盘下载任务", len(enqueued), kind.DisplayName()))
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":    true,
 		"count": len(enqueued),
@@ -434,6 +786,7 @@ func (s *HTTPServer) handleDriveDownload(w http.ResponseWriter, r *http.Request)
 func (s *HTTPServer) handleDriveExport(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Kind         string               `json:"kind"`
+		DriveType    string               `json:"drive_type"`
 		Entries      []provider.FileEntry `json:"entries"`
 		Format       string               `json:"format"`
 		RedactCookie bool                 `json:"redact_cookie"`
@@ -442,25 +795,22 @@ func (s *HTTPServer) handleDriveExport(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	cl, _, err := s.app.getQuarkClient("")
+	kind := parseKindQuery(body.Kind)
+	expanded, _, cookieStr, driveID, statusCode, err := s.expandOwnSelection(r.Context(), kind, body.DriveType, body.Entries)
 	if err != nil {
-		writeError(w, http.StatusUnauthorized, err.Error())
+		writeError(w, statusCode, err.Error())
 		return
 	}
-	expanded, err := cl.ExpandOwnTree(r.Context(), body.Entries)
-	if err != nil {
-		writeError(w, http.StatusBadGateway, err.Error())
-		return
-	}
+
 	items := make([]export.Item, 0, len(expanded))
 	for _, ef := range expanded {
-		if links, err := cl.GetDownload(r.Context(), []string{ef.Entry.FID}); err == nil && len(links) > 0 && links[0].DownloadURL != "" {
-			items = append(items, export.Item{URL: links[0].DownloadURL, OutputPath: ef.RelPath})
+		if dl, derr := s.resolveOwnDownloadItem(r.Context(), kind, driveID, ef.Entry); derr == nil && dl.DownloadURL != "" {
+			items = append(items, export.Item{URL: dl.DownloadURL, OutputPath: ef.RelPath})
 		}
 	}
 	content := export.Build(items, export.Options{
-		Kind:         provider.PanQuark,
-		Cookie:       cl.CookieString(),
+		Kind:         kind,
+		Cookie:       cookieStr,
 		RedactCookie: body.RedactCookie,
 	}, parseExportFormat(body.Format))
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -468,6 +818,150 @@ func (s *HTTPServer) handleDriveExport(w http.ResponseWriter, r *http.Request) {
 		"count":   len(items),
 		"content": content,
 	})
+}
+
+func (s *HTTPServer) expandOwnSelection(
+	ctx context.Context,
+	kind provider.PanKind,
+	driveType string,
+	entries []provider.FileEntry,
+) ([]expandedItem, string, string, string, int, error) {
+	switch kind {
+	case provider.PanQuark:
+		cl, accKey, err := s.app.getQuarkClient("")
+		if err != nil {
+			return nil, "", "", "", http.StatusUnauthorized, err
+		}
+		raw, err := cl.ExpandOwnTree(ctx, entries)
+		if err != nil {
+			return nil, "", "", "", http.StatusBadGateway, err
+		}
+		out := make([]expandedItem, 0, len(raw))
+		for _, ef := range raw {
+			out = append(out, expandedItem{Entry: ef.Entry, RelPath: ef.RelPath})
+		}
+		return out, accKey, cl.CookieString(), "", http.StatusOK, nil
+
+	case provider.PanUC:
+		cl, accKey, err := s.app.getUCClient("")
+		if err != nil {
+			return nil, "", "", "", http.StatusUnauthorized, err
+		}
+		raw, err := cl.ExpandOwnTree(ctx, entries)
+		if err != nil {
+			return nil, "", "", "", http.StatusBadGateway, err
+		}
+		out := make([]expandedItem, 0, len(raw))
+		for _, ef := range raw {
+			out = append(out, expandedItem{Entry: ef.Entry, RelPath: ef.RelPath})
+		}
+		return out, accKey, cl.CookieString(), "", http.StatusOK, nil
+
+	case provider.PanAliyun:
+		cl, accKey, err := s.app.getAliyunClient("")
+		if err != nil {
+			return nil, "", "", "", http.StatusUnauthorized, err
+		}
+		driveID, _, derr := resolveAliyunDriveID(ctx, cl, driveType)
+		if derr != nil {
+			return nil, "", "", "", http.StatusBadGateway, derr
+		}
+		raw, err := cl.ExpandOwnTreeInDrive(ctx, driveID, entries)
+		if err != nil {
+			return nil, "", "", "", http.StatusBadGateway, err
+		}
+		out := make([]expandedItem, 0, len(raw))
+		for _, ef := range raw {
+			out = append(out, expandedItem{Entry: ef.Entry, RelPath: ef.RelPath})
+		}
+		return out, accKey, "", driveID, http.StatusOK, nil
+
+	case provider.PanXunlei:
+		cl, accKey, err := s.app.getXunleiClient("")
+		if err != nil {
+			return nil, "", "", "", http.StatusUnauthorized, err
+		}
+		raw, err := cl.ExpandOwnTree(ctx, entries)
+		if err != nil {
+			return nil, "", "", "", http.StatusBadGateway, err
+		}
+		out := make([]expandedItem, 0, len(raw))
+		for _, ef := range raw {
+			out = append(out, expandedItem{Entry: ef.Entry, RelPath: ef.RelPath})
+		}
+		return out, accKey, "", "", http.StatusOK, nil
+
+	default:
+		return nil, "", "", "", http.StatusBadRequest, fmt.Errorf("不支持的网盘类型: %s", kind)
+	}
+}
+
+func (s *HTTPServer) resolveOwnDownloadItem(ctx context.Context, kind provider.PanKind, driveID string, entry provider.FileEntry) (provider.DownloadLink, error) {
+	switch kind {
+	case provider.PanQuark:
+		cl, _, err := s.app.getQuarkClient("")
+		if err != nil {
+			return provider.DownloadLink{}, err
+		}
+		links, err := cl.GetDownload(ctx, []string{entry.FID})
+		if err != nil || len(links) == 0 || links[0].DownloadURL == "" {
+			if err == nil {
+				err = fmt.Errorf("文件 %s 未返回有效直链", entry.Name)
+			}
+			return provider.DownloadLink{}, err
+		}
+		return links[0], nil
+
+	case provider.PanUC:
+		cl, _, err := s.app.getUCClient("")
+		if err != nil {
+			return provider.DownloadLink{}, err
+		}
+		links, err := cl.GetOwnDownloadLinks(ctx, []provider.FileEntry{entry})
+		if err != nil || len(links) == 0 || links[0].DownloadURL == "" {
+			if err == nil {
+				err = fmt.Errorf("UC 文件 %s 未返回有效直链", entry.Name)
+			}
+			return provider.DownloadLink{}, err
+		}
+		return links[0], nil
+
+	case provider.PanAliyun:
+		cl, _, err := s.app.getAliyunClient("")
+		if err != nil {
+			return provider.DownloadLink{}, err
+		}
+		var links []provider.DownloadLink
+		if driveID != "" {
+			links, err = cl.GetOwnDownloadLinksInDrive(ctx, driveID, []provider.FileEntry{entry})
+		} else {
+			links, err = cl.GetOwnDownloadLinks(ctx, []provider.FileEntry{entry})
+		}
+		if err != nil || len(links) == 0 || links[0].DownloadURL == "" {
+			if err == nil {
+				err = fmt.Errorf("阿里云盘文件 %s 未返回有效直链", entry.Name)
+			}
+			return provider.DownloadLink{}, err
+		}
+		return links[0], nil
+
+	case provider.PanXunlei:
+		cl, _, err := s.app.getXunleiClient("")
+		if err != nil {
+			return provider.DownloadLink{}, err
+		}
+		links, err := cl.GetOwnDownloadLinks(ctx, []provider.FileEntry{entry})
+		if err != nil || len(links) == 0 || links[0].DownloadURL == "" {
+			if err == nil {
+				err = fmt.Errorf("迅雷云盘文件 %s 未返回有效直链", entry.Name)
+			}
+			return provider.DownloadLink{}, err
+		}
+		return links[0], nil
+
+	default:
+		return provider.DownloadLink{}, fmt.Errorf("不支持的网盘类型: %s", kind)
+	}
 }
 
 // ---------------- 任务管理与桌面联动 ----------------
@@ -647,24 +1141,34 @@ func (s *HTTPServer) handleFavoritesDelete(w http.ResponseWriter, r *http.Reques
 }
 
 func (s *HTTPServer) handleFavoritesProbe(w http.ResponseWriter, r *http.Request) {
-	cl, _, err := s.app.getQuarkClient("")
-	if err != nil {
-		writeError(w, http.StatusUnauthorized, err.Error())
-		return
-	}
 	items := s.app.favorites.GetAll()
 	results := make(map[string]int)
 	seen := make(map[string]struct{})
+	probedAny := false
+	hasShareFavorites := false
+	var firstAuthErr error
+
 	for _, it := range items {
-		if it.PanKind != provider.PanQuark || it.ShareID == "" {
+		if !it.PanKind.Valid() || strings.TrimSpace(it.ShareID) == "" {
 			continue
 		}
+		hasShareFavorites = true
 		vk := it.ValidityKey()
 		if _, dup := seen[vk]; dup {
 			continue
 		}
 		seen[vk] = struct{}{}
-		res := cl.ProbeShare(r.Context(), provider.ShareRef{
+
+		prov, _, err := s.app.getProvider(it.PanKind, "")
+		if err != nil {
+			if firstAuthErr == nil {
+				firstAuthErr = err
+			}
+			results[vk] = 0
+			continue
+		}
+		probedAny = true
+		res, _ := prov.ProbeShare(r.Context(), provider.ShareRef{
 			Kind:     it.PanKind,
 			ShareID:  it.ShareID,
 			Passcode: it.Passcode,
@@ -677,6 +1181,11 @@ func (s *HTTPServer) handleFavoritesProbe(w http.ResponseWriter, r *http.Request
 		default:
 			results[vk] = 0
 		}
+	}
+
+	if hasShareFavorites && !probedAny && firstAuthErr != nil {
+		writeError(w, http.StatusUnauthorized, firstAuthErr.Error())
+		return
 	}
 	_ = s.app.favorites.SetValidity(results)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "results": results})
@@ -800,19 +1309,15 @@ func splitRelDir(relPath string) string {
 
 func parseExportFormat(raw string) export.Format {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "plain":
+		return export.FormatPlain
 	case "labeled":
 		return export.FormatLabeled
 	case "curl":
 		return export.FormatCurl
-	case "aria2", "aria2c":
-		return export.FormatAria2
 	case "motrix":
 		return export.FormatMotrix
 	default:
-		return export.FormatPlain
+		return export.FormatAria2
 	}
 }
-
-// 编译期确保 quark 与 context 被使用且接口契合。
-var _ = (*quark.Client)(nil)
-var _ context.Context

@@ -2,7 +2,7 @@
 // Copyright (C) 2026  GeZi contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// Package server 实现 GeZi-Web 的服务编排层（AppService）、跨源 CSRF 防护、
+// Package server 实现 GeZi-Web 的四网盘服务编排层（AppService）、跨源 CSRF 防护、
 // 完整 REST API 与 SSE 实时事件流，并统一挂载内嵌 WebUI。
 package server
 
@@ -27,14 +27,18 @@ import (
 	"gezi/engine"
 	"gezi/platform"
 	"gezi/provider"
+	"gezi/provider/aliyun"
 	"gezi/provider/qr"
 	"gezi/provider/quark"
+	"gezi/provider/uc"
+	"gezi/provider/xunlei"
 )
 
 const (
 	// TransferFreeMaxBytes 夸克免转存单文件建议上限（10 MB）；超过则自动走转存 /GeZi 下载。
 	TransferFreeMaxBytes int64 = 10 * 1024 * 1024
 	qrSessionTTL               = 5 * time.Minute
+	smsSessionTTL              = 10 * time.Minute
 )
 
 // AppConfig 配置 AppService 的运行目录、版本及可选测试注入项。
@@ -43,6 +47,11 @@ type AppConfig struct {
 	DataDir           string
 	Transport         *tlstransport.Transport
 	QuarkOpts         quark.ClientOptions
+	UCOpts            uc.ClientOptions
+	AliyunOpts        aliyun.ClientOptions
+	AliyunQRConfig    aliyun.QRLoginConfig
+	XunleiOpts        xunlei.ClientOptions
+	XunleiLoginConfig xunlei.LoginConfig
 	QRConfig          qr.LoginConfig
 	DisableSleepGuard bool
 	DisableKeepAlive  bool
@@ -52,11 +61,20 @@ type AppConfig struct {
 
 type qrSession struct {
 	ID        string
-	Token     string
+	Kind      provider.PanKind
+	Token     string // 夸克扫码 token
+	AliT      string // 阿里扫码 t
+	AliCK     string // 阿里扫码 ck
 	QRURL     string
 	QRSVG     string
 	CreatedAt time.Time
 	Exchanged bool
+}
+
+type xunleiSMSSession struct {
+	ID        string
+	Session   *xunlei.SMSSession
+	CreatedAt time.Time
 }
 
 // sseEvent 为广播给所有 SSE 连接的结构化事件。
@@ -65,13 +83,18 @@ type sseEvent struct {
 	Data  any
 }
 
-// AppService 聚合配置、账号库、直链缓存、日志、夸克客户端池、下载调度器与本机防休眠守卫。
+// AppService 聚合配置、四网盘账号库、直链缓存、日志、四网盘活跃客户端池、下载调度器与本机防休眠守卫。
 type AppService struct {
-	version          string
-	dataDir          string
-	baseQuarkOpts    quark.ClientOptions
-	baseQRConfig     qr.LoginConfig
-	disableKeepAlive bool
+	version           string
+	dataDir           string
+	baseQuarkOpts     quark.ClientOptions
+	baseUCOpts        uc.ClientOptions
+	baseAliyunOpts    aliyun.ClientOptions
+	baseAliyunQRCfg   aliyun.QRLoginConfig
+	baseXunleiOpts    xunlei.ClientOptions
+	baseXunleiLoginCf xunlei.LoginConfig
+	baseQRConfig      qr.LoginConfig
+	disableKeepAlive  bool
 
 	protector  *secret.Protector
 	logs       *logstore.Store
@@ -83,17 +106,20 @@ type AppService struct {
 	registry   *provider.Registry
 	sleepGuard *platform.SleepGuard
 
-	trMu         sync.RWMutex
-	transport    *tlstransport.Transport
-	customTr     bool
-	downloader   *engine.Downloader
-	scheduler    *engine.Scheduler
+	trMu       sync.RWMutex
+	transport  *tlstransport.Transport
+	customTr   bool
+	downloader *engine.Downloader
+	scheduler  *engine.Scheduler
 
 	clientMu sync.Mutex
-	clients  map[string]*quark.Client // key = "<panKind>:<accountKey>"
+	clients  map[string]provider.Provider // key = "<panKind>:<accountKey>"
 
 	qrMu       sync.Mutex
 	qrSessions map[string]*qrSession
+
+	smsMu       sync.Mutex
+	smsSessions map[string]*xunleiSMSSession
 
 	// SSE 广播中心（汇总任务事件、日志行与登录失效告警）
 	sseMu     sync.RWMutex
@@ -107,7 +133,7 @@ type AppService struct {
 	bgWG       sync.WaitGroup
 }
 
-// NewAppService 初始化全部核心模块并启动后台调度与事件桥接。
+// NewAppService 初始化全部核心模块并注册夸克/UC/阿里云盘/迅雷云盘四家 Provider。
 func NewAppService(cfg AppConfig) (*AppService, error) {
 	dir := strings.TrimSpace(cfg.DataDir)
 	if dir == "" {
@@ -172,30 +198,48 @@ func NewAppService(cfg AppConfig) (*AppService, error) {
 	qOpts.Transport = tr
 	quark.RegisterInto(reg, qOpts)
 
+	uOpts := cfg.UCOpts
+	uOpts.Transport = tr
+	uc.RegisterInto(reg, uOpts)
+
+	aOpts := cfg.AliyunOpts
+	aOpts.Transport = tr
+	aliyun.RegisterInto(reg, aOpts)
+
+	xOpts := cfg.XunleiOpts
+	xOpts.Transport = tr
+	xunlei.RegisterInto(reg, xOpts)
+
 	dl := engine.NewDownloader(tr)
 
 	app := &AppService{
-		version:          cfg.Version,
-		dataDir:          absDir,
-		baseQuarkOpts:    cfg.QuarkOpts,
-		baseQRConfig:     cfg.QRConfig,
-		disableKeepAlive: cfg.DisableKeepAlive,
-		protector:        prot,
-		logs:             logs,
-		settings:         settings,
-		accounts:         accounts,
-		history:          history,
-		favorites:        favorites,
-		linkCache:        link.NewCache(0),
-		registry:         reg,
-		sleepGuard:       platform.NewSleepGuard(cfg.DisableSleepGuard),
-		transport:        tr,
-		customTr:         customTr,
-		downloader:       dl,
-		clients:          make(map[string]*quark.Client),
-		qrSessions:       make(map[string]*qrSession),
-		sseSubs:          make(map[uint64]chan sseEvent),
-		stopCh:           make(chan struct{}),
+		version:           cfg.Version,
+		dataDir:           absDir,
+		baseQuarkOpts:     cfg.QuarkOpts,
+		baseUCOpts:        cfg.UCOpts,
+		baseAliyunOpts:    cfg.AliyunOpts,
+		baseAliyunQRCfg:   cfg.AliyunQRConfig,
+		baseXunleiOpts:    cfg.XunleiOpts,
+		baseXunleiLoginCf: cfg.XunleiLoginConfig,
+		baseQRConfig:      cfg.QRConfig,
+		disableKeepAlive:  cfg.DisableKeepAlive,
+		protector:         prot,
+		logs:              logs,
+		settings:          settings,
+		accounts:          accounts,
+		history:           history,
+		favorites:         favorites,
+		linkCache:         link.NewCache(0),
+		registry:          reg,
+		sleepGuard:        platform.NewSleepGuard(cfg.DisableSleepGuard),
+		transport:         tr,
+		customTr:          customTr,
+		downloader:        dl,
+		clients:           make(map[string]provider.Provider),
+		qrSessions:        make(map[string]*qrSession),
+		smsSessions:       make(map[string]*xunleiSMSSession),
+		sseSubs:           make(map[uint64]chan sseEvent),
+		stopCh:            make(chan struct{}),
 	}
 
 	sched, err := engine.NewScheduler(engine.SchedulerConfig{
@@ -217,18 +261,16 @@ func NewAppService(cfg AppConfig) (*AppService, error) {
 	}
 	app.scheduler = sched
 
-	// 启动任务事件 -> SleepGuard + SSE 节流广播桥接
 	taskEvCh, unsubTasks := sched.Subscribe()
 	app.unsubTasks = unsubTasks
 	app.bgWG.Add(1)
 	go app.bridgeTaskEvents(taskEvCh)
 
-	// 启动脱敏日志 -> SSE 广播桥接
 	app.unsubLogs = logs.Subscribe(func(entry logstore.Entry) {
 		app.broadcastSSE("log", entry)
 	})
 
-	logs.Info(fmt.Sprintf("GeZi-Web %s 服务已初始化 (data-dir=%s, tls=%s)",
+	logs.Info(fmt.Sprintf("GeZi-Web %s 四网盘服务已初始化 (data-dir=%s, tls=%s)",
 		cfg.Version, absDir, tr.Backend()))
 	return app, nil
 }
@@ -292,7 +334,6 @@ func (a *AppService) currentTransport() *tlstransport.Transport {
 	return a.transport
 }
 
-// reloadTransportIfProxyChanged 在用户切换系统代理设置时热更新新建连接所使用的传输层。
 func (a *AppService) reloadTransportIfProxyChanged(oldProxy, newProxy bool) {
 	if oldProxy == newProxy || a.customTr {
 		return
@@ -308,7 +349,6 @@ func (a *AppService) reloadTransportIfProxyChanged(oldProxy, newProxy bool) {
 	if old != nil {
 		old.CloseIdleConnections()
 	}
-	// 重置活跃客户端以应用新传输层
 	a.invalidateAllClients()
 	a.logs.Info(fmt.Sprintf("传输层系统代理设置已切换为 %v，新请求将立即生效", newProxy))
 }
@@ -319,6 +359,20 @@ func (a *AppService) invalidateAllClients() {
 		_ = cl.Close()
 	}
 	clear(a.clients)
+	a.clientMu.Unlock()
+	a.linkCache.Clear()
+}
+
+// invalidatePanClients 清理指定网盘的所有活跃客户端与直链缓存（对齐 InvalidateAccountCaches，互不影响其他三家）。
+func (a *AppService) invalidatePanClients(kind provider.PanKind) {
+	prefix := string(kind) + ":"
+	a.clientMu.Lock()
+	for k, cl := range a.clients {
+		if strings.HasPrefix(k, prefix) {
+			_ = cl.Close()
+			delete(a.clients, k)
+		}
+	}
 	a.clientMu.Unlock()
 	a.linkCache.Clear()
 }
@@ -334,37 +388,107 @@ func (a *AppService) invalidateClient(kind provider.PanKind, accountKey string) 
 	a.linkCache.Clear()
 }
 
-// getQuarkClient 获取或复用指定夸克账号的活跃 *quark.Client，自动绑定 OnCookieChanged 加密回写与保活。
-func (a *AppService) getQuarkClient(accountKey string) (*quark.Client, string, error) {
+// ---------------- 四网盘活跃客户端池 ----------------
+
+func (a *AppService) getProvider(kind provider.PanKind, accountKey string) (provider.Provider, string, error) {
 	var (
 		prof *accountstore.Profile
 		err  error
 	)
 	if strings.TrimSpace(accountKey) != "" {
-		prof, err = a.accounts.Get(provider.PanQuark, accountKey)
+		prof, err = a.accounts.Get(kind, accountKey)
 	} else {
-		prof, err = a.accounts.GetPrimary(provider.PanQuark)
+		prof, err = a.accounts.GetPrimary(kind)
 	}
 	if err != nil {
 		if errors.Is(err, accountstore.ErrNotFound) {
-			return nil, "", errors.New("尚未登录夸克账号，请先扫码登录或导入 Cookie")
+			return nil, "", fmt.Errorf("尚未登录%s账号，请前往「账号管理」完成登录", kind.DisplayName())
 		}
 		return nil, "", err
 	}
-	if prof.CredentialUnreadable || strings.TrimSpace(prof.Cookie) == "" {
-		return nil, prof.Key, errors.New("当前夸克账号凭据无法解密或为空，请重新扫码登录")
+	if prof.CredentialUnreadable || (!prof.Credential.HasFor(kind) && strings.TrimSpace(prof.Cookie) == "") {
+		return nil, prof.Key, fmt.Errorf("当前%s账号凭据无法解密或为空，请重新登录", kind.DisplayName())
 	}
 
-	cacheKey := string(provider.PanQuark) + ":" + prof.Key
+	cacheKey := string(kind) + ":" + prof.Key
 	a.clientMu.Lock()
 	defer a.clientMu.Unlock()
 	if existing, ok := a.clients[cacheKey]; ok {
 		return existing, prof.Key, nil
 	}
 
-	cl := a.newQuarkClient(prof.Key, prof.Cookie, true)
-	a.clients[cacheKey] = cl
-	return cl, prof.Key, nil
+	var prov provider.Provider
+	switch kind {
+	case provider.PanQuark:
+		ck := prof.Credential.QuarkCookie
+		if ck == "" {
+			ck = prof.Cookie
+		}
+		prov = quark.NewProviderAdapter(a.newQuarkClient(prof.Key, ck, true))
+	case provider.PanUC:
+		ck := prof.Credential.UCCookie
+		if ck == "" {
+			ck = prof.Cookie
+		}
+		prov = a.newUCClient(prof.Key, ck, true)
+	case provider.PanAliyun:
+		prov = a.newAliyunClient(prof.Key, prof.Credential)
+	case provider.PanXunlei:
+		prov = a.newXunleiClient(prof.Key, prof.Credential)
+	default:
+		return nil, "", fmt.Errorf("不支持的网盘类型: %s", kind)
+	}
+
+	a.clients[cacheKey] = prov
+	return prov, prof.Key, nil
+}
+
+func (a *AppService) getQuarkClient(accountKey string) (*quark.Client, string, error) {
+	prov, accKey, err := a.getProvider(provider.PanQuark, accountKey)
+	if err != nil {
+		return nil, accKey, err
+	}
+	adapter, ok := prov.(*quark.ProviderAdapter)
+	if !ok {
+		return nil, accKey, errors.New("server: unexpected quark provider type")
+	}
+	return adapter.Inner(), accKey, nil
+}
+
+func (a *AppService) getUCClient(accountKey string) (*uc.Client, string, error) {
+	prov, accKey, err := a.getProvider(provider.PanUC, accountKey)
+	if err != nil {
+		return nil, accKey, err
+	}
+	cl, ok := prov.(*uc.Client)
+	if !ok {
+		return nil, accKey, errors.New("server: unexpected uc provider type")
+	}
+	return cl, accKey, nil
+}
+
+func (a *AppService) getAliyunClient(accountKey string) (*aliyun.Client, string, error) {
+	prov, accKey, err := a.getProvider(provider.PanAliyun, accountKey)
+	if err != nil {
+		return nil, accKey, err
+	}
+	cl, ok := prov.(*aliyun.Client)
+	if !ok {
+		return nil, accKey, errors.New("server: unexpected aliyun provider type")
+	}
+	return cl, accKey, nil
+}
+
+func (a *AppService) getXunleiClient(accountKey string) (*xunlei.Client, string, error) {
+	prov, accKey, err := a.getProvider(provider.PanXunlei, accountKey)
+	if err != nil {
+		return nil, accKey, err
+	}
+	cl, ok := prov.(*xunlei.Client)
+	if !ok {
+		return nil, accKey, errors.New("server: unexpected xunlei provider type")
+	}
+	return cl, accKey, nil
 }
 
 func (a *AppService) newQuarkClient(accountKey, cookieStr string, enableKeepAlive bool) *quark.Client {
@@ -377,19 +501,13 @@ func (a *AppService) newQuarkClient(accountKey, cookieStr string, enableKeepAliv
 		accKey := accountKey
 		opts.OnCookieChanged = func(newCookie string) {
 			if err := a.accounts.UpdateCookieByKey(provider.PanQuark, accKey, newCookie); err != nil {
-				a.logs.Warn(fmt.Sprintf("静默续期回写账号 %s 失败: %v", accKey, err))
+				a.logs.Warn(fmt.Sprintf("静默续期回写夸克账号 %s 失败: %v", accKey, err))
 			} else {
 				a.logs.Detail(fmt.Sprintf("夸克账号 %s 的 __puus 已自动续期并加密持久化", accKey))
 			}
 		}
 		opts.OnLoginExpired = func() {
-			msg := fmt.Sprintf("夸克账号 %s 登录态已失效，请重新扫码登录", accKey)
-			a.logs.Warn(msg)
-			a.broadcastSSE("auth_expired", map[string]any{
-				"pan_kind":    provider.PanQuark,
-				"account_key": accKey,
-				"message":     msg,
-			})
+			a.emitAuthExpired(provider.PanQuark, accKey, fmt.Sprintf("夸克账号 %s 登录态已失效，请重新扫码登录", accKey))
 		}
 	}
 
@@ -400,88 +518,190 @@ func (a *AppService) newQuarkClient(accountKey, cookieStr string, enableKeepAliv
 	return cl
 }
 
+func (a *AppService) newUCClient(accountKey, cookieStr string, enableKeepAlive bool) *uc.Client {
+	opts := a.baseUCOpts
+	opts.Cookie = cookieStr
+	opts.Transport = a.currentTransport()
+
+	if accountKey != "" {
+		accKey := accountKey
+		opts.OnCookieChanged = func(newCookie string) {
+			if err := a.accounts.UpdateCookieByKey(provider.PanUC, accKey, newCookie); err != nil {
+				a.logs.Warn(fmt.Sprintf("静默续期回写 UC 账号 %s 失败: %v", accKey, err))
+			} else {
+				a.logs.Detail(fmt.Sprintf("UC 网盘账号 %s 的 __puus 已自动续期并加密持久化", accKey))
+			}
+		}
+		opts.OnLoginExpired = func() {
+			a.emitAuthExpired(provider.PanUC, accKey, fmt.Sprintf("UC 网盘账号 %s 登录态已失效，请重新更新 Cookie", accKey))
+		}
+	}
+
+	cl := uc.NewClient(opts)
+	if enableKeepAlive && !a.disableKeepAlive {
+		cl.StartKeepAlive(5 * time.Minute)
+	}
+	return cl
+}
+
+func (a *AppService) newAliyunClient(accountKey string, cred provider.Credential) *aliyun.Client {
+	opts := a.baseAliyunOpts
+	opts.RefreshToken = cred.AliyunRefreshToken
+	opts.AccessToken = cred.AliyunAccessToken
+	opts.DeviceID = cred.AliyunDeviceID
+	opts.DevicePrivateKey = cred.AliyunDevicePrivKey
+	opts.UserID = cred.AliyunUserID
+	opts.Transport = a.currentTransport()
+
+	if accountKey != "" {
+		accKey := accountKey
+		opts.OnCredentialChanged = func(next provider.Credential) {
+			if _, err := a.accounts.UpdateCredentialByKey(provider.PanAliyun, accKey, func(dst *provider.Credential) {
+				if next.AliyunRefreshToken != "" {
+					dst.AliyunRefreshToken = next.AliyunRefreshToken
+				}
+				if next.AliyunAccessToken != "" {
+					dst.AliyunAccessToken = next.AliyunAccessToken
+				}
+				if next.AliyunDeviceID != "" {
+					dst.AliyunDeviceID = next.AliyunDeviceID
+				}
+				if next.AliyunDevicePrivKey != "" {
+					dst.AliyunDevicePrivKey = next.AliyunDevicePrivKey
+				}
+				if next.AliyunUserID != "" {
+					dst.AliyunUserID = next.AliyunUserID
+				}
+			}); err != nil {
+				a.logs.Warn(fmt.Sprintf("阿里云盘账号 %s 凭据回写失败: %v", accKey, err))
+			} else {
+				a.logs.Detail(fmt.Sprintf("阿里云盘账号 %s 令牌与设备密钥已加密持久化", accKey))
+			}
+		}
+	}
+	return aliyun.NewClient(opts)
+}
+
+func (a *AppService) newXunleiClient(accountKey string, cred provider.Credential) *xunlei.Client {
+	opts := a.baseXunleiOpts
+	opts.PanToken = cred.XunleiPanToken
+	opts.RefreshToken = cred.XunleiRefreshToken
+	opts.CaptchaToken = cred.XunleiCaptchaToken
+	opts.DeviceID = cred.XunleiDeviceID
+	opts.AltDeviceID = cred.XunleiAltDeviceID
+	opts.UserID = cred.XunleiUserID
+	opts.Transport = a.currentTransport()
+
+	if accountKey != "" {
+		accKey := accountKey
+		opts.OnCredentialChanged = func(next provider.Credential) {
+			if _, err := a.accounts.UpdateCredentialByKey(provider.PanXunlei, accKey, func(dst *provider.Credential) {
+				if next.XunleiPanToken != "" {
+					dst.XunleiPanToken = next.XunleiPanToken
+				}
+				if next.XunleiRefreshToken != "" {
+					dst.XunleiRefreshToken = next.XunleiRefreshToken
+				}
+				if next.XunleiCaptchaToken != "" {
+					dst.XunleiCaptchaToken = next.XunleiCaptchaToken
+				}
+				if next.XunleiDeviceID != "" {
+					dst.XunleiDeviceID = next.XunleiDeviceID
+				}
+				if next.XunleiAltDeviceID != "" {
+					dst.XunleiAltDeviceID = next.XunleiAltDeviceID
+				}
+				if next.XunleiUserID != "" {
+					dst.XunleiUserID = next.XunleiUserID
+				}
+			}); err != nil {
+				a.logs.Warn(fmt.Sprintf("迅雷云盘账号 %s 凭据回写失败: %v", accKey, err))
+			} else {
+				a.logs.Detail(fmt.Sprintf("迅雷云盘账号 %s 令牌/验证码已加密持久化", accKey))
+			}
+		}
+	}
+	return xunlei.NewClient(opts)
+}
+
+func (a *AppService) emitAuthExpired(kind provider.PanKind, accKey, msg string) {
+	a.logs.Warn(msg)
+	a.broadcastSSE("auth_expired", map[string]any{
+		"pan_kind":    kind,
+		"account_key": accKey,
+		"message":     msg,
+	})
+}
+
 func (a *AppService) newQRLoginService() *qr.LoginService {
 	cfg := a.baseQRConfig
 	cfg.Transport = a.currentTransport()
 	return qr.NewLoginService(cfg)
 }
 
-// ---------------- engine.TaskResolver 实现 ----------------
+func (a *AppService) newAliyunQRLoginService() *aliyun.QRLoginService {
+	cfg := a.baseAliyunQRCfg
+	cfg.Transport = a.currentTransport()
+	return aliyun.NewQRLoginService(cfg)
+}
 
-// ResolveLink 按任务来源（自有网盘 / 分享免转存 / 分享转存）重新拉取新鲜直链与对应请求头。
+func (a *AppService) newXunleiLoginService(deviceID string) *xunlei.LoginService {
+	cfg := a.baseXunleiLoginCf
+	cfg.Transport = a.currentTransport()
+	if strings.TrimSpace(deviceID) != "" {
+		cfg.DeviceID = deviceID
+	}
+	return xunlei.NewLoginService(cfg)
+}
+
+// ---------------- engine.TaskResolver 四网盘全量实现 ----------------
+
+// ResolveLink 按任务所属网盘与来源（自有网盘 / 分享免转存 / 分享转存）重新拉取新鲜直链与请求头。
 func (a *AppService) ResolveLink(ctx context.Context, task engine.TaskRecord) (engine.ResolvedLink, error) {
-	if task.PanKind != provider.PanQuark {
-		return engine.ResolvedLink{}, fmt.Errorf("当前版本尚未开放 %s 协议取链", task.PanKind.DisplayName())
-	}
-	cl, _, err := a.getQuarkClient(task.AccountKey)
-	if err != nil {
-		return engine.ResolvedLink{}, err
-	}
-
 	var (
 		dl       provider.DownloadLink
 		storedID = task.StoredID
+		ckStr    string
+		err      error
 	)
 
-	switch task.Source {
-	case engine.SourceOwn:
-		links, err := cl.GetDownload(ctx, []string{task.File.FID})
-		if err != nil || len(links) == 0 || links[0].DownloadURL == "" {
-			if err == nil {
-				err = errors.New("未返回有效网盘直链")
-			}
-			return engine.ResolvedLink{}, err
+	switch task.PanKind {
+	case provider.PanQuark:
+		cl, _, gerr := a.getQuarkClient(task.AccountKey)
+		if gerr != nil {
+			return engine.ResolvedLink{}, gerr
 		}
-		dl = links[0]
+		ckStr = cl.CookieString()
+		dl, storedID, err = resolveQuarkLikeLink(ctx, cl, task)
 
-	case engine.SourceShareFree:
-		stoken, err := cl.GetStoken(ctx, task.ShareRef.ShareID, task.ShareRef.Passcode)
-		if err != nil || stoken == "" {
-			if err == nil {
-				err = errors.New("获取分享凭证失败")
-			}
-			return engine.ResolvedLink{}, err
+	case provider.PanUC:
+		cl, _, gerr := a.getUCClient(task.AccountKey)
+		if gerr != nil {
+			return engine.ResolvedLink{}, gerr
 		}
-		links, err := cl.GetShareDownload(ctx, []string{task.File.FID}, []string{task.File.Token}, task.ShareRef.ShareID, stoken)
-		if err != nil || len(links) == 0 || links[0].DownloadURL == "" {
-			// 免转存不可用时回退转存到 /GeZi 取链
-			saved, serr := cl.SaveAndGetLinks(ctx, task.ShareRef, []provider.FileEntry{task.File})
-			if serr != nil || len(saved.Links) == 0 || saved.Links[0].DownloadURL == "" {
-				if serr != nil {
-					return engine.ResolvedLink{}, serr
-				}
-				return engine.ResolvedLink{}, errors.New("免转存与转存取链均未返回有效直链")
-			}
-			dl = saved.Links[0]
-			if dl.StoredID != "" {
-				storedID = dl.StoredID
-			}
-		} else {
-			dl = links[0]
-		}
+		ckStr = cl.CookieString()
+		dl, storedID, err = resolveQuarkLikeLink(ctx, cl.Inner(), task)
 
-	case engine.SourceShareSaved:
-		if storedID != "" {
-			if links, err := cl.GetDownload(ctx, []string{storedID}); err == nil && len(links) > 0 && links[0].DownloadURL != "" {
-				dl = links[0]
-			}
+	case provider.PanAliyun:
+		cl, _, gerr := a.getAliyunClient(task.AccountKey)
+		if gerr != nil {
+			return engine.ResolvedLink{}, gerr
 		}
-		if dl.DownloadURL == "" {
-			saved, err := cl.SaveAndGetLinks(ctx, task.ShareRef, []provider.FileEntry{task.File})
-			if err != nil || len(saved.Links) == 0 || saved.Links[0].DownloadURL == "" {
-				if err == nil {
-					err = errors.New("转存后未返回有效直链")
-				}
-				return engine.ResolvedLink{}, err
-			}
-			dl = saved.Links[0]
-			if dl.StoredID != "" {
-				storedID = dl.StoredID
-			}
+		dl, storedID, err = resolveAliyunLink(ctx, cl, task)
+
+	case provider.PanXunlei:
+		cl, _, gerr := a.getXunleiClient(task.AccountKey)
+		if gerr != nil {
+			return engine.ResolvedLink{}, gerr
 		}
+		dl, storedID, err = resolveXunleiLink(ctx, cl, task)
 
 	default:
-		return engine.ResolvedLink{}, fmt.Errorf("未知任务来源: %s", task.Source)
+		return engine.ResolvedLink{}, fmt.Errorf("不支持的网盘类型: %s", task.PanKind)
+	}
+
+	if err != nil {
+		return engine.ResolvedLink{}, err
 	}
 
 	prof := provider.ProfileFor(task.PanKind)
@@ -489,7 +709,7 @@ func (a *AppService) ResolveLink(ctx context.Context, task engine.TaskRecord) (e
 	prof.ApplyHeaders(extra)
 	return engine.ResolvedLink{
 		URL:          dl.DownloadURL,
-		Cookie:       cl.CookieString(),
+		Cookie:       ckStr,
 		UserAgent:    prof.DownloadUserAgent,
 		Referer:      prof.Referer,
 		Origin:       prof.Origin,
@@ -502,23 +722,181 @@ func (a *AppService) ResolveLink(ctx context.Context, task engine.TaskRecord) (e
 	}, nil
 }
 
-// CleanupStored 在下载完成或取消终态后自动删除网盘 /GeZi 临时转存副本并清理回收站。
+func resolveQuarkLikeLink(ctx context.Context, cl *quark.Client, task engine.TaskRecord) (provider.DownloadLink, string, error) {
+	storedID := task.StoredID
+	switch task.Source {
+	case engine.SourceOwn:
+		links, err := cl.GetDownload(ctx, []string{task.File.FID})
+		if err != nil || len(links) == 0 || links[0].DownloadURL == "" {
+			if err == nil {
+				err = errors.New("未返回有效网盘直链")
+			}
+			return provider.DownloadLink{}, storedID, err
+		}
+		return links[0], storedID, nil
+
+	case engine.SourceShareFree:
+		stoken, err := cl.GetStoken(ctx, task.ShareRef.ShareID, task.ShareRef.Passcode)
+		if err != nil || stoken == "" {
+			if err == nil {
+				err = errors.New("获取分享凭证失败")
+			}
+			return provider.DownloadLink{}, storedID, err
+		}
+		links, err := cl.GetShareDownload(ctx, []string{task.File.FID}, []string{task.File.Token}, task.ShareRef.ShareID, stoken)
+		if err == nil && len(links) > 0 && links[0].DownloadURL != "" {
+			return links[0], storedID, nil
+		}
+		saved, serr := cl.SaveAndGetLinks(ctx, task.ShareRef, []provider.FileEntry{task.File})
+		if serr != nil || len(saved.Links) == 0 || saved.Links[0].DownloadURL == "" {
+			if serr != nil {
+				return provider.DownloadLink{}, storedID, serr
+			}
+			return provider.DownloadLink{}, storedID, errors.New("免转存与转存取链均未返回有效直链")
+		}
+		if saved.Links[0].StoredID != "" {
+			storedID = saved.Links[0].StoredID
+		}
+		return saved.Links[0], storedID, nil
+
+	case engine.SourceShareSaved:
+		if storedID != "" {
+			if links, err := cl.GetDownload(ctx, []string{storedID}); err == nil && len(links) > 0 && links[0].DownloadURL != "" {
+				return links[0], storedID, nil
+			}
+		}
+		saved, err := cl.SaveAndGetLinks(ctx, task.ShareRef, []provider.FileEntry{task.File})
+		if err != nil || len(saved.Links) == 0 || saved.Links[0].DownloadURL == "" {
+			if err == nil {
+				err = errors.New("转存后未返回有效直链")
+			}
+			return provider.DownloadLink{}, storedID, err
+		}
+		if saved.Links[0].StoredID != "" {
+			storedID = saved.Links[0].StoredID
+		}
+		return saved.Links[0], storedID, nil
+
+	default:
+		return provider.DownloadLink{}, storedID, fmt.Errorf("未知任务来源: %s", task.Source)
+	}
+}
+
+func resolveAliyunLink(ctx context.Context, cl *aliyun.Client, task engine.TaskRecord) (provider.DownloadLink, string, error) {
+	storedID := task.StoredID
+	switch task.Source {
+	case engine.SourceOwn:
+		var (
+			links []provider.DownloadLink
+			err   error
+		)
+		if strings.TrimSpace(task.File.Token) != "" {
+			links, err = cl.GetOwnDownloadLinksInDrive(ctx, task.File.Token, []provider.FileEntry{task.File})
+		} else {
+			links, err = cl.GetOwnDownloadLinks(ctx, []provider.FileEntry{task.File})
+		}
+		if err != nil || len(links) == 0 || links[0].DownloadURL == "" {
+			if err == nil {
+				err = errors.New("阿里云盘未返回有效直链")
+			}
+			return provider.DownloadLink{}, storedID, err
+		}
+		return links[0], storedID, nil
+
+	case engine.SourceShareFree:
+		links, err := cl.GetShareDownloadLinks(ctx, task.ShareRef, []provider.FileEntry{task.File})
+		if err != nil || len(links) == 0 || links[0].DownloadURL == "" {
+			if err == nil {
+				err = errors.New("阿里云盘分享未返回有效直链")
+			}
+			return provider.DownloadLink{}, storedID, err
+		}
+		if links[0].StoredID != "" {
+			storedID = links[0].StoredID
+		}
+		return links[0], storedID, nil
+
+	case engine.SourceShareSaved:
+		// 阿里云盘 StoredID 为临时子目录 ID，若原文件还在其中直接重取直链，否则重新转存
+		if storedID != "" {
+			if items, err := cl.ListOwnDir(ctx, storedID); err == nil {
+				for _, it := range items {
+					if !it.IsDir {
+						if links, lerr := cl.GetOwnDownloadLinks(ctx, []provider.FileEntry{it}); lerr == nil && len(links) > 0 && links[0].DownloadURL != "" {
+							return links[0], storedID, nil
+						}
+					}
+				}
+			}
+		}
+		links, err := cl.SaveAndGetLinks(ctx, task.ShareRef, []provider.FileEntry{task.File})
+		if err != nil || len(links) == 0 || links[0].DownloadURL == "" {
+			if err == nil {
+				err = errors.New("阿里云盘转存后未返回有效直链")
+			}
+			return provider.DownloadLink{}, storedID, err
+		}
+		if links[0].StoredID != "" {
+			storedID = links[0].StoredID
+		}
+		return links[0], storedID, nil
+
+	default:
+		return provider.DownloadLink{}, storedID, fmt.Errorf("未知任务来源: %s", task.Source)
+	}
+}
+
+func resolveXunleiLink(ctx context.Context, cl *xunlei.Client, task engine.TaskRecord) (provider.DownloadLink, string, error) {
+	storedID := task.StoredID
+	switch task.Source {
+	case engine.SourceOwn:
+		links, err := cl.GetOwnDownloadLinks(ctx, []provider.FileEntry{task.File})
+		if err != nil || len(links) == 0 || links[0].DownloadURL == "" {
+			if err == nil {
+				err = errors.New("迅雷云盘未返回有效直链")
+			}
+			return provider.DownloadLink{}, storedID, err
+		}
+		return links[0], storedID, nil
+
+	case engine.SourceShareFree, engine.SourceShareSaved:
+		if storedID != "" {
+			entry := task.File
+			entry.FID = storedID
+			if links, err := cl.GetOwnDownloadLinks(ctx, []provider.FileEntry{entry}); err == nil && len(links) > 0 && links[0].DownloadURL != "" {
+				return links[0], storedID, nil
+			}
+		}
+		links, err := cl.SaveAndGetLinks(ctx, task.ShareRef, []provider.FileEntry{task.File})
+		if err != nil || len(links) == 0 || links[0].DownloadURL == "" {
+			if err == nil {
+				err = errors.New("迅雷云盘转存后未返回有效直链")
+			}
+			return provider.DownloadLink{}, storedID, err
+		}
+		if links[0].StoredID != "" {
+			storedID = links[0].StoredID
+		}
+		return links[0], storedID, nil
+
+	default:
+		return provider.DownloadLink{}, storedID, fmt.Errorf("未知任务来源: %s", task.Source)
+	}
+}
+
+// CleanupStored 在下载完成或取消终态后自动清理四家网盘的 /GeZi 临时转存副本。
 func (a *AppService) CleanupStored(ctx context.Context, kind provider.PanKind, accountKey string, storedIDs []string) error {
-	if kind != provider.PanQuark || len(storedIDs) == 0 {
+	if len(storedIDs) == 0 || !kind.Valid() {
 		return nil
 	}
-	cl, _, err := a.getQuarkClient(accountKey)
+	prov, _, err := a.getProvider(kind, accountKey)
 	if err != nil {
 		return err
 	}
-	if err := cl.Delete(ctx, storedIDs); err != nil {
+	if err := prov.CleanupStored(ctx, storedIDs); err != nil {
 		return err
 	}
-	if err := cl.PurgeRecycle(ctx, storedIDs); err != nil {
-		a.logs.Warn(fmt.Sprintf("已删除转存副本 %v，但清理回收站失败: %v", storedIDs, err))
-		return nil
-	}
-	a.logs.Info(fmt.Sprintf("已自动清理网盘临时转存副本并释放回收站空间 (%d 项)", len(storedIDs)))
+	a.logs.Info(fmt.Sprintf("已自动清理%s临时转存副本 (%d 项)", kind.DisplayName(), len(storedIDs)))
 	return nil
 }
 
@@ -550,7 +928,6 @@ func (a *AppService) broadcastSSE(eventName string, data any) {
 		select {
 		case ch <- ev:
 		default:
-			// 慢客户端丢弃旧事件，绝不反压引擎
 		}
 	}
 }
@@ -560,7 +937,6 @@ func (a *AppService) bridgeTaskEvents(ch <-chan engine.TaskEvent) {
 	lastProgressAt := make(map[string]time.Time)
 
 	for ev := range ch {
-		// 状态变化时立即同步 macOS 防休眠守卫
 		if ev.Type != "progress" {
 			active := 0
 			for _, t := range a.scheduler.List() {
@@ -574,7 +950,6 @@ func (a *AppService) bridgeTaskEvents(ch <-chan engine.TaskEvent) {
 			continue
 		}
 
-		// 进度事件按每任务 250ms 节流，避免压垮浏览器主线程
 		now := time.Now()
 		if prev, ok := lastProgressAt[ev.Task.ID]; ok && now.Sub(prev) < 250*time.Millisecond {
 			continue
@@ -584,7 +959,7 @@ func (a *AppService) bridgeTaskEvents(ch <-chan engine.TaskEvent) {
 	}
 }
 
-// ---------------- QR 登录会话管理 ----------------
+// ---------------- QR 与迅雷短信会话管理 ----------------
 
 func (a *AppService) saveQRSession(sess *qrSession) {
 	a.qrMu.Lock()
@@ -612,8 +987,40 @@ func (a *AppService) getQRSession(id string) (*qrSession, bool) {
 	return s, true
 }
 
-func randomSessionID() string {
+func (a *AppService) saveSMSSession(sess *xunleiSMSSession) {
+	a.smsMu.Lock()
+	defer a.smsMu.Unlock()
+	now := time.Now()
+	for id, s := range a.smsSessions {
+		if now.Sub(s.CreatedAt) > smsSessionTTL {
+			delete(a.smsSessions, id)
+		}
+	}
+	a.smsSessions[sess.ID] = sess
+}
+
+func (a *AppService) getSMSSession(id string) (*xunleiSMSSession, bool) {
+	a.smsMu.Lock()
+	defer a.smsMu.Unlock()
+	s, ok := a.smsSessions[id]
+	if !ok {
+		return nil, false
+	}
+	if time.Since(s.CreatedAt) > smsSessionTTL {
+		delete(a.smsSessions, id)
+		return nil, false
+	}
+	return s, true
+}
+
+func (a *AppService) deleteSMSSession(id string) {
+	a.smsMu.Lock()
+	delete(a.smsSessions, id)
+	a.smsMu.Unlock()
+}
+
+func randomSessionID(prefix string) string {
 	var b [12]byte
 	_, _ = rand.Read(b[:])
-	return "qr_" + hex.EncodeToString(b[:])
+	return prefix + "_" + hex.EncodeToString(b[:])
 }

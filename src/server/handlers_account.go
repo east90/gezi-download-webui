@@ -6,9 +6,12 @@ package server
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"gezi/core/accountstore"
@@ -16,10 +19,12 @@ import (
 	"gezi/core/cookie"
 	"gezi/platform"
 	"gezi/provider"
+	"gezi/provider/aliyun"
 	"gezi/provider/qr"
+	"gezi/provider/xunlei"
 )
 
-// accountView 对外输出的脱敏账号视图（绝不返回 Cookie 明文）。
+// accountView 对外输出的脱敏账号视图（绝不返回 Cookie / Token 明文）。
 type accountView struct {
 	Key                  string           `json:"key"`
 	Nick                 string           `json:"nick"`
@@ -51,6 +56,12 @@ type panMetaView struct {
 	DefaultBudget  int                   `json:"default_budget"`
 	Capabilities   provider.Capabilities `json:"capabilities"`
 	CredentialHint string                `json:"credential_hint"`
+}
+
+type panAccountSummary struct {
+	Accounts []accountView      `json:"accounts"`
+	Primary  *accountView       `json:"primary"`
+	Space    provider.SpaceInfo `json:"space"`
 }
 
 func (s *HTTPServer) buildPanMetaList() []panMetaView {
@@ -88,14 +99,14 @@ func (s *HTTPServer) listAccountViews(kind provider.PanKind) ([]accountView, *ac
 	return views, primary
 }
 
-func (s *HTTPServer) tryFetchSpace(ctx context.Context) provider.SpaceInfo {
-	cl, _, err := s.app.getQuarkClient("")
+func (s *HTTPServer) tryFetchSpace(ctx context.Context, kind provider.PanKind) provider.SpaceInfo {
+	prov, _, err := s.app.getProvider(kind, "")
 	if err != nil {
 		return provider.SpaceInfo{}
 	}
 	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	sp, err := cl.GetCapacity(cctx)
+	sp, err := prov.GetSpace(cctx)
 	if err != nil {
 		return provider.SpaceInfo{}
 	}
@@ -104,20 +115,50 @@ func (s *HTTPServer) tryFetchSpace(ctx context.Context) provider.SpaceInfo {
 
 // GET /api/v1/bootstrap
 func (s *HTTPServer) handleBootstrap(w http.ResponseWriter, r *http.Request) {
-	accounts, primary := s.listAccountViews(provider.PanQuark)
-	var sp provider.SpaceInfo
-	if primary != nil && !primary.CredentialUnreadable {
-		sp = s.tryFetchSpace(r.Context())
+	kinds := provider.AllPanKinds()
+	summaries := make(map[provider.PanKind]panAccountSummary, len(kinds))
+	var (
+		mu sync.Mutex
+		wg sync.WaitGroup
+	)
+	for _, k := range kinds {
+		k := k
+		accounts, primary := s.listAccountViews(k)
+		if primary != nil && !primary.CredentialUnreadable {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				sp := s.tryFetchSpace(r.Context(), k)
+				mu.Lock()
+				summaries[k] = panAccountSummary{
+					Accounts: accounts,
+					Primary:  primary,
+					Space:    sp,
+				}
+				mu.Unlock()
+			}()
+		} else {
+			mu.Lock()
+			summaries[k] = panAccountSummary{
+				Accounts: accounts,
+				Primary:  primary,
+			}
+			mu.Unlock()
+		}
 	}
+	wg.Wait()
+
+	quarkSum := summaries[provider.PanQuark]
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":               true,
 		"version":          s.app.version,
 		"platform":         platform.DetectCapabilities(),
 		"settings":         s.app.settings.Get(),
 		"pans":             s.buildPanMetaList(),
-		"accounts":         accounts,
-		"primary_account":  primary,
-		"space":            sp,
+		"accounts":         quarkSum.Accounts,
+		"primary_account":  quarkSum.Primary,
+		"space":            quarkSum.Space,
+		"accounts_by_pan":  summaries,
 		"tasks":            s.app.scheduler.List(),
 		"favorites":        s.app.favorites.GetAll(),
 		"share_history":    s.app.history.GetShareHistory(),
@@ -125,13 +166,13 @@ func (s *HTTPServer) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// GET /api/v1/accounts?kind=quark
+// GET /api/v1/accounts?kind=quark|uc|aliyun|xunlei
 func (s *HTTPServer) handleAccountsList(w http.ResponseWriter, r *http.Request) {
 	kind := parseKindQuery(r.URL.Query().Get("kind"))
 	accounts, primary := s.listAccountViews(kind)
 	var sp provider.SpaceInfo
-	if kind == provider.PanQuark && primary != nil && !primary.CredentialUnreadable {
-		sp = s.tryFetchSpace(r.Context())
+	if primary != nil && !primary.CredentialUnreadable {
+		sp = s.tryFetchSpace(r.Context(), kind)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":       true,
@@ -143,29 +184,73 @@ func (s *HTTPServer) handleAccountsList(w http.ResponseWriter, r *http.Request) 
 }
 
 // POST /api/v1/accounts/qr/start
+// 支持夸克网盘（默认）与阿里云盘官方网页端扫码登录。
 func (s *HTTPServer) handleQRStart(w http.ResponseWriter, r *http.Request) {
-	svc := s.app.newQRLoginService()
-	res, err := svc.GetQRCode(r.Context())
-	if err != nil {
-		writeError(w, http.StatusBadGateway, err.Error())
+	var body struct {
+		Kind string `json:"kind"`
+	}
+	if err := decodeJSON(w, r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	sess := &qrSession{
-		ID:        randomSessionID(),
-		Token:     res.Token,
-		QRURL:     res.QRURL,
-		QRSVG:     res.QRSVG,
-		CreatedAt: time.Now(),
+	kind := parseKindQuery(body.Kind)
+
+	switch kind {
+	case provider.PanQuark:
+		svc := s.app.newQRLoginService()
+		res, err := svc.GetQRCode(r.Context())
+		if err != nil {
+			writeError(w, http.StatusBadGateway, err.Error())
+			return
+		}
+		sess := &qrSession{
+			ID:        randomSessionID("qr"),
+			Kind:      provider.PanQuark,
+			Token:     res.Token,
+			QRURL:     res.QRURL,
+			QRSVG:     res.QRSVG,
+			CreatedAt: time.Now(),
+		}
+		s.app.saveQRSession(sess)
+		s.app.logs.Info("已申请夸克扫码登录二维码")
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":         true,
+			"kind":       provider.PanQuark,
+			"session_id": sess.ID,
+			"token":      sess.Token,
+			"qr_url":     sess.QRURL,
+			"qr_svg":     sess.QRSVG,
+		})
+
+	case provider.PanAliyun:
+		svc := s.app.newAliyunQRLoginService()
+		res, err := svc.Start(r.Context())
+		if err != nil {
+			writeError(w, http.StatusBadGateway, err.Error())
+			return
+		}
+		sess := &qrSession{
+			ID:        randomSessionID("qr"),
+			Kind:      provider.PanAliyun,
+			AliT:      res.T,
+			AliCK:     res.CK,
+			QRURL:     res.CodeContent,
+			QRSVG:     res.QRSVG,
+			CreatedAt: time.Now(),
+		}
+		s.app.saveQRSession(sess)
+		s.app.logs.Info("已申请阿里云盘扫码登录二维码")
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":         true,
+			"kind":       provider.PanAliyun,
+			"session_id": sess.ID,
+			"qr_url":     sess.QRURL,
+			"qr_svg":     sess.QRSVG,
+		})
+
+	default:
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("%s不支持扫码登录，请使用对应登录方式", kind.DisplayName()))
 	}
-	s.app.saveQRSession(sess)
-	s.app.logs.Info("已申请夸克扫码登录二维码")
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":         true,
-		"session_id": sess.ID,
-		"token":      sess.Token,
-		"qr_url":     sess.QRURL,
-		"qr_svg":     sess.QRSVG,
-	})
 }
 
 // GET /api/v1/accounts/qr/poll?session_id=...
@@ -181,6 +266,11 @@ func (s *HTTPServer) handleQRPoll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if sess.Kind == provider.PanAliyun {
+		s.handleAliyunQRPoll(w, r, sess)
+		return
+	}
+
 	svc := s.app.newQRLoginService()
 	pollRes, err := svc.PollOnce(r.Context(), sess.Token)
 	if err != nil {
@@ -190,6 +280,7 @@ func (s *HTTPServer) handleQRPoll(w http.ResponseWriter, r *http.Request) {
 	if pollRes.Stage != qr.StageGotTicket {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":      true,
+			"kind":    provider.PanQuark,
 			"stage":   pollRes.Stage,
 			"status":  pollRes.Status,
 			"message": pollRes.Message,
@@ -212,7 +303,6 @@ func (s *HTTPServer) handleQRPoll(w http.ResponseWriter, r *http.Request) {
 	nick := strings.TrimSpace(outcome.Nickname)
 	avatar := strings.TrimSpace(outcome.Avatar)
 
-	// 校验并补齐昵称/UID/空间容量
 	tmpClient := s.app.newQuarkClient("", outcome.Cookie, false)
 	defer tmpClient.Close()
 	if n, av, id, ferr := tmpClient.FetchAccountInfo(r.Context()); ferr == nil {
@@ -242,12 +332,95 @@ func (s *HTTPServer) handleQRPoll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = s.app.accounts.SetPrimary(provider.PanQuark, saved.Key)
-	s.app.invalidateAllClients()
-	sp := s.tryFetchSpace(r.Context())
+	s.app.invalidatePanClients(provider.PanQuark)
+	sp := s.tryFetchSpace(r.Context(), provider.PanQuark)
 	s.app.logs.Info(fmt.Sprintf("夸克扫码登录成功：%s (key=%s)", saved.Nick, saved.Key))
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":        true,
+		"kind":      provider.PanQuark,
+		"stage":     qr.StageGotTicket,
+		"logged_in": true,
+		"account":   toAccountView(*saved),
+		"space":     sp,
+	})
+}
+
+func (s *HTTPServer) handleAliyunQRPoll(w http.ResponseWriter, r *http.Request, sess *qrSession) {
+	svc := s.app.newAliyunQRLoginService()
+	pollRes, err := svc.Poll(r.Context(), sess.AliT, sess.AliCK)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "轮询阿里云盘扫码状态失败: "+err.Error())
+		return
+	}
+	if pollRes.Stage != aliyun.QRStageConfirmed {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":      true,
+			"kind":    provider.PanAliyun,
+			"stage":   pollRes.Stage,
+			"status":  pollRes.RawStatus,
+			"message": pollRes.Message,
+		})
+		return
+	}
+
+	initCred := provider.Credential{
+		AliyunRefreshToken: pollRes.RefreshToken,
+		AliyunAccessToken:  pollRes.AccessToken,
+		AliyunUserID:       pollRes.UserID,
+	}
+	tmpClient := s.app.newAliyunClient("", initCred)
+	defer tmpClient.Close()
+
+	nick := strings.TrimSpace(pollRes.NickName)
+	avatar := strings.TrimSpace(pollRes.Avatar)
+	if ok, vn, verr := tmpClient.Validate(r.Context()); ok && verr == nil {
+		if vn != "" {
+			nick = vn
+		}
+		if tmpClient.AvatarURL() != "" {
+			avatar = tmpClient.AvatarURL()
+		}
+	} else if verr != nil && !initCred.HasFor(provider.PanAliyun) {
+		writeError(w, http.StatusBadGateway, "阿里云盘扫码后校验登录态失败: "+verr.Error())
+		return
+	}
+
+	finalCred := tmpClient.CredentialSnapshot()
+	if finalCred.AliyunRefreshToken == "" {
+		finalCred.AliyunRefreshToken = initCred.AliyunRefreshToken
+	}
+	if finalCred.AliyunAccessToken == "" {
+		finalCred.AliyunAccessToken = initCred.AliyunAccessToken
+	}
+	if finalCred.AliyunUserID == "" {
+		finalCred.AliyunUserID = initCred.AliyunUserID
+	}
+
+	key := strings.TrimSpace(finalCred.AliyunUserID)
+	if key == "" {
+		key = nick
+	}
+	if key == "" {
+		key = fmt.Sprintf("aliyun_%d", time.Now().Unix())
+	}
+	if nick == "" {
+		nick = "阿里云盘用户"
+	}
+
+	saved, err := s.app.accounts.SaveCredential(provider.PanAliyun, key, nick, finalCred, avatar)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "加密保存阿里云盘账号失败: "+err.Error())
+		return
+	}
+	_ = s.app.accounts.SetPrimary(provider.PanAliyun, saved.Key)
+	s.app.invalidatePanClients(provider.PanAliyun)
+	sp := s.tryFetchSpace(r.Context(), provider.PanAliyun)
+	s.app.logs.Info(fmt.Sprintf("阿里云盘扫码登录成功：%s (key=%s)", saved.Nick, saved.Key))
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":        true,
+		"kind":      provider.PanAliyun,
 		"stage":     qr.StageGotTicket,
 		"logged_in": true,
 		"account":   toAccountView(*saved),
@@ -256,28 +429,51 @@ func (s *HTTPServer) handleQRPoll(w http.ResponseWriter, r *http.Request) {
 }
 
 // POST /api/v1/accounts/cookie
+// 统一四网盘手动导入入口：支持 Quark/UC Cookie（原始头或 Cookie-Editor JSON）、
+// 阿里云盘 refresh_token / access_token / localStorage JSON、
+// 迅雷云盘 xlrec: / localStorage JSON / pan_token。
 func (s *HTTPServer) handleAccountImportCookie(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Kind   string `json:"kind"`
-		Cookie string `json:"cookie"`
-		Remark string `json:"remark"`
-		Key    string `json:"key"`
+		Kind       string `json:"kind"`
+		Cookie     string `json:"cookie"`
+		Credential string `json:"credential"`
+		Remark     string `json:"remark"`
+		Key        string `json:"key"`
 	}
 	if err := decodeJSON(w, r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	kind := parseKindQuery(body.Kind)
-	if kind != provider.PanQuark {
-		writeError(w, http.StatusBadRequest, fmt.Sprintf("当前版本仅开放夸克网盘账号校验，%s 协议后续接入", kind.DisplayName()))
+	rawInput := strings.TrimSpace(body.Credential)
+	if rawInput == "" {
+		rawInput = strings.TrimSpace(body.Cookie)
+	}
+	if rawInput == "" {
+		writeError(w, http.StatusBadRequest, "请输入登录凭据")
 		return
 	}
-	parsedCookie := cookie.Parse(body.Cookie)
+
+	switch kind {
+	case provider.PanQuark:
+		s.importQuarkCookie(w, r, rawInput, body.Key, body.Remark)
+	case provider.PanUC:
+		s.importUCCookie(w, r, rawInput, body.Key, body.Remark)
+	case provider.PanAliyun:
+		s.importAliyunCredential(w, r, rawInput, body.Key, body.Remark)
+	case provider.PanXunlei:
+		s.importXunleiCredential(w, r, rawInput, body.Key, body.Remark)
+	default:
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("不支持的网盘类型: %s", kind))
+	}
+}
+
+func (s *HTTPServer) importQuarkCookie(w http.ResponseWriter, r *http.Request, rawInput, reqKey, remark string) {
+	parsedCookie := cookie.Parse(rawInput)
 	if parsedCookie == "" {
 		writeError(w, http.StatusBadRequest, "Cookie 解析失败，请粘贴完整的请求头 Cookie 或 Cookie-Editor JSON")
 		return
 	}
-
 	tmpClient := s.app.newQuarkClient("", parsedCookie, false)
 	defer tmpClient.Close()
 	ok, nick, err := tmpClient.Validate(r.Context())
@@ -290,7 +486,7 @@ func (s *HTTPServer) handleAccountImportCookie(w http.ResponseWriter, r *http.Re
 		return
 	}
 	finalCookie := tmpClient.CookieString()
-	key := strings.TrimSpace(body.Key)
+	key := strings.TrimSpace(reqKey)
 	if key == "" {
 		key = strings.TrimSpace(tmpClient.AccountSig())
 	}
@@ -306,17 +502,381 @@ func (s *HTTPServer) handleAccountImportCookie(w http.ResponseWriter, r *http.Re
 		writeError(w, http.StatusInternalServerError, "加密保存账号失败: "+err.Error())
 		return
 	}
-	if strings.TrimSpace(body.Remark) != "" {
-		_ = s.app.accounts.SetRemark(provider.PanQuark, saved.Key, strings.TrimSpace(body.Remark))
-		saved.Remark = strings.TrimSpace(body.Remark)
+	if rm := strings.TrimSpace(remark); rm != "" {
+		_ = s.app.accounts.SetRemark(provider.PanQuark, saved.Key, rm)
+		saved.Remark = rm
 	}
 	_ = s.app.accounts.SetPrimary(provider.PanQuark, saved.Key)
-	s.app.invalidateAllClients()
-	sp := s.tryFetchSpace(r.Context())
+	s.app.invalidatePanClients(provider.PanQuark)
+	sp := s.tryFetchSpace(r.Context(), provider.PanQuark)
 	s.app.logs.Info(fmt.Sprintf("已通过 Cookie 导入并激活夸克账号：%s (key=%s)", saved.Nick, saved.Key))
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":      true,
+		"kind":    provider.PanQuark,
+		"account": toAccountView(*saved),
+		"space":   sp,
+	})
+}
+
+func (s *HTTPServer) importUCCookie(w http.ResponseWriter, r *http.Request, rawInput, reqKey, remark string) {
+	parsedCookie := cookie.Parse(rawInput)
+	if parsedCookie == "" {
+		writeError(w, http.StatusBadRequest, "UC 网盘 Cookie 解析失败，请粘贴完整的请求头 Cookie 或 Cookie-Editor JSON")
+		return
+	}
+	tmpClient := s.app.newUCClient("", parsedCookie, false)
+	defer tmpClient.Close()
+	ok, nick, err := tmpClient.Validate(r.Context())
+	if !ok || err != nil {
+		msg := "UC 网盘 Cookie 校验失败（请确认同时包含非空的 __pus 与 __puus）"
+		if err != nil {
+			msg = err.Error()
+		}
+		writeError(w, http.StatusUnauthorized, msg)
+		return
+	}
+	finalCookie := tmpClient.CookieString()
+	key := strings.TrimSpace(reqKey)
+	if key == "" {
+		key = strings.TrimSpace(tmpClient.AccountSig())
+	}
+	if key == "" {
+		key = strings.TrimSpace(nick)
+	}
+	if key == "" {
+		key = fmt.Sprintf("uc_%d", time.Now().Unix())
+	}
+
+	saved, err := s.app.accounts.Save(provider.PanUC, key, nick, finalCookie, tmpClient.AvatarURL())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "加密保存 UC 账号失败: "+err.Error())
+		return
+	}
+	if rm := strings.TrimSpace(remark); rm != "" {
+		_ = s.app.accounts.SetRemark(provider.PanUC, saved.Key, rm)
+		saved.Remark = rm
+	}
+	_ = s.app.accounts.SetPrimary(provider.PanUC, saved.Key)
+	s.app.invalidatePanClients(provider.PanUC)
+	sp := s.tryFetchSpace(r.Context(), provider.PanUC)
+	s.app.logs.Info(fmt.Sprintf("已通过 Cookie 导入并激活 UC 网盘账号：%s (key=%s)", saved.Nick, saved.Key))
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"kind":    provider.PanUC,
+		"account": toAccountView(*saved),
+		"space":   sp,
+	})
+}
+
+func (s *HTTPServer) importAliyunCredential(w http.ResponseWriter, r *http.Request, rawInput, reqKey, remark string) {
+	parsed := aliyun.ParseCredentialInput(rawInput)
+	if !parsed.HasAny() {
+		writeError(w, http.StatusBadRequest, "无法识别阿里云盘凭据：请粘贴 localStorage token JSON、refresh_token 或 access_token")
+		return
+	}
+	initCred := provider.Credential{
+		AliyunRefreshToken: parsed.RefreshToken,
+		AliyunAccessToken:  parsed.AccessToken,
+		AliyunUserID:       parsed.UserID,
+	}
+	tmpClient := s.app.newAliyunClient("", initCred)
+	defer tmpClient.Close()
+
+	ok, nick, err := tmpClient.Validate(r.Context())
+	if !ok || err != nil {
+		msg := "阿里云盘凭据校验失败，令牌可能已过期或无效"
+		if err != nil {
+			msg = err.Error()
+		}
+		writeError(w, http.StatusUnauthorized, msg)
+		return
+	}
+
+	finalCred := tmpClient.CredentialSnapshot()
+	if nick == "" {
+		nick = parsed.NickName
+	}
+	if nick == "" {
+		nick = "阿里云盘用户"
+	}
+	avatar := tmpClient.AvatarURL()
+	if avatar == "" {
+		avatar = parsed.Avatar
+	}
+	key := strings.TrimSpace(reqKey)
+	if key == "" {
+		key = strings.TrimSpace(finalCred.AliyunUserID)
+	}
+	if key == "" {
+		key = nick
+	}
+	if key == "" {
+		key = fmt.Sprintf("aliyun_%d", time.Now().Unix())
+	}
+
+	saved, err := s.app.accounts.SaveCredential(provider.PanAliyun, key, nick, finalCred, avatar)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "加密保存阿里云盘账号失败: "+err.Error())
+		return
+	}
+	if rm := strings.TrimSpace(remark); rm != "" {
+		_ = s.app.accounts.SetRemark(provider.PanAliyun, saved.Key, rm)
+		saved.Remark = rm
+	}
+	_ = s.app.accounts.SetPrimary(provider.PanAliyun, saved.Key)
+	s.app.invalidatePanClients(provider.PanAliyun)
+	sp := s.tryFetchSpace(r.Context(), provider.PanAliyun)
+	s.app.logs.Info(fmt.Sprintf("已导入并激活阿里云盘账号：%s (key=%s)", saved.Nick, saved.Key))
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":          true,
+		"kind":        provider.PanAliyun,
+		"short_lived": tmpClient.IsShortLivedOnly(),
+		"account":     toAccountView(*saved),
+		"space":       sp,
+	})
+}
+
+func (s *HTTPServer) importXunleiCredential(w http.ResponseWriter, r *http.Request, rawInput, reqKey, remark string) {
+	parsed := xunlei.ParseCredentialInput(rawInput)
+	if !parsed.HasAny() {
+		writeError(w, http.StatusBadRequest, "无法识别迅雷云盘凭据：请粘贴 xlrec: 打包串、网页 DevTools localStorage JSON 或 pan_token")
+		return
+	}
+	initCred := provider.Credential{
+		XunleiPanToken:     parsed.PanToken,
+		XunleiRefreshToken: parsed.RefreshToken,
+		XunleiCaptchaToken: parsed.CaptchaToken,
+		XunleiDeviceID:     parsed.DeviceID,
+		XunleiAltDeviceID:  parsed.AltDeviceID,
+		XunleiUserID:       parsed.UserID,
+	}
+	tmpClient := s.app.newXunleiClient("", initCred)
+	defer tmpClient.Close()
+
+	ok, nick, err := tmpClient.Validate(r.Context())
+	if !ok || err != nil {
+		msg := "迅雷云盘凭据校验失败，令牌可能已过期"
+		if err != nil {
+			msg = err.Error()
+		}
+		writeError(w, http.StatusUnauthorized, msg)
+		return
+	}
+
+	finalCred := tmpClient.CredentialSnapshot()
+	if nick == "" {
+		nick = "迅雷云盘用户"
+	}
+	key := strings.TrimSpace(reqKey)
+	if key == "" {
+		key = strings.TrimSpace(finalCred.XunleiUserID)
+	}
+	if key == "" {
+		key = nick
+	}
+	if key == "" {
+		key = fmt.Sprintf("xunlei_%d", time.Now().Unix())
+	}
+
+	saved, err := s.app.accounts.SaveCredential(provider.PanXunlei, key, nick, finalCred, tmpClient.AvatarURL())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "加密保存迅雷账号失败: "+err.Error())
+		return
+	}
+	if rm := strings.TrimSpace(remark); rm != "" {
+		_ = s.app.accounts.SetRemark(provider.PanXunlei, saved.Key, rm)
+		saved.Remark = rm
+	}
+	_ = s.app.accounts.SetPrimary(provider.PanXunlei, saved.Key)
+	s.app.invalidatePanClients(provider.PanXunlei)
+	sp := s.tryFetchSpace(r.Context(), provider.PanXunlei)
+	s.app.logs.Info(fmt.Sprintf("已导入并激活迅雷云盘账号：%s (key=%s)", saved.Nick, saved.Key))
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"kind":    provider.PanXunlei,
+		"account": toAccountView(*saved),
+		"space":   sp,
+	})
+}
+
+// POST /api/v1/accounts/xunlei/sms/send
+func (s *HTTPServer) handleXunleiSMSSend(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Mobile string `json:"mobile"`
+	}
+	if err := decodeJSON(w, r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	svc := s.app.newXunleiLoginService("")
+	smsSess, err := svc.SendSMS(r.Context(), body.Mobile)
+	if err != nil {
+		var verErr *xunlei.VerificationRequiredError
+		if errors.As(err, &verErr) {
+			writeJSON(w, http.StatusForbidden, map[string]any{
+				"ok":                    false,
+				"verification_required": true,
+				"error":                 verErr.Error(),
+			})
+			return
+		}
+		status := http.StatusBadRequest
+		var apiErr *xunlei.APIError
+		if errors.As(err, &apiErr) {
+			status = http.StatusBadGateway
+		}
+		writeError(w, status, err.Error())
+		return
+	}
+
+	sid := randomSessionID("sms")
+	s.app.saveSMSSession(&xunleiSMSSession{
+		ID:        sid,
+		Session:   smsSess,
+		CreatedAt: time.Now(),
+	})
+	s.app.logs.Info("已向迅雷账号发送登录短信验证码")
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":         true,
+		"session_id": sid,
+		"mobile":     smsSess.Mobile,
+	})
+}
+
+// POST /api/v1/accounts/xunlei/sms/verify
+func (s *HTTPServer) handleXunleiSMSVerify(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		SessionID string `json:"session_id"`
+		Code      string `json:"code"`
+		Remark    string `json:"remark"`
+	}
+	if err := decodeJSON(w, r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	sess, ok := s.app.getSMSSession(strings.TrimSpace(body.SessionID))
+	if !ok {
+		writeError(w, http.StatusBadRequest, "短信验证会话已过期，请重新发送验证码")
+		return
+	}
+	svc := s.app.newXunleiLoginService(sess.Session.DeviceID)
+	res, err := svc.VerifySMS(r.Context(), sess.Session, body.Code)
+	if err != nil {
+		var verErr *xunlei.VerificationRequiredError
+		if errors.As(err, &verErr) {
+			writeJSON(w, http.StatusForbidden, map[string]any{
+				"ok":                    false,
+				"verification_required": true,
+				"error":                 verErr.Error(),
+			})
+			return
+		}
+		writeError(w, http.StatusUnauthorized, err.Error())
+		return
+	}
+	s.app.deleteSMSSession(sess.ID)
+	s.finalizeXunleiLogin(w, r, res, body.Remark, "短信验证")
+}
+
+// POST /api/v1/accounts/xunlei/password
+func (s *HTTPServer) handleXunleiPasswordLogin(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Username string `json:"username"`
+		Password string `json:"password"`
+		Remark   string `json:"remark"`
+	}
+	if err := decodeJSON(w, r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	svc := s.app.newXunleiLoginService("")
+	res, err := svc.LoginWithPassword(r.Context(), body.Username, body.Password)
+	if err != nil {
+		var verErr *xunlei.VerificationRequiredError
+		if errors.As(err, &verErr) {
+			writeJSON(w, http.StatusForbidden, map[string]any{
+				"ok":                    false,
+				"verification_required": true,
+				"error":                 verErr.Error(),
+			})
+			return
+		}
+		writeError(w, http.StatusUnauthorized, err.Error())
+		return
+	}
+	s.finalizeXunleiLogin(w, r, res, body.Remark, "账号密码")
+}
+
+func (s *HTTPServer) finalizeXunleiLogin(w http.ResponseWriter, r *http.Request, res *xunlei.LoginResult, remark, methodLabel string) {
+	if res == nil || !res.OK() {
+		writeError(w, http.StatusBadGateway, "迅雷登录未返回有效访问令牌")
+		return
+	}
+	initCred := provider.Credential{
+		XunleiPanToken:     res.AccessToken,
+		XunleiRefreshToken: res.RefreshToken,
+		XunleiCaptchaToken: res.CaptchaToken,
+		XunleiDeviceID:     res.DeviceID,
+		XunleiUserID:       res.UserID,
+	}
+	tmpClient := s.app.newXunleiClient("", initCred)
+	defer tmpClient.Close()
+
+	nick := strings.TrimSpace(res.NickName)
+	avatar := ""
+	if ok, vn, verr := tmpClient.Validate(r.Context()); ok && verr == nil {
+		if vn != "" {
+			nick = vn
+		}
+		avatar = tmpClient.AvatarURL()
+	}
+
+	finalCred := tmpClient.CredentialSnapshot()
+	if finalCred.XunleiPanToken == "" {
+		finalCred.XunleiPanToken = initCred.XunleiPanToken
+	}
+	if finalCred.XunleiRefreshToken == "" {
+		finalCred.XunleiRefreshToken = initCred.XunleiRefreshToken
+	}
+	if finalCred.XunleiDeviceID == "" {
+		finalCred.XunleiDeviceID = initCred.XunleiDeviceID
+	}
+	if finalCred.XunleiUserID == "" {
+		finalCred.XunleiUserID = initCred.XunleiUserID
+	}
+
+	if nick == "" {
+		nick = "迅雷云盘用户"
+	}
+	key := strings.TrimSpace(finalCred.XunleiUserID)
+	if key == "" {
+		key = nick
+	}
+	if key == "" {
+		key = fmt.Sprintf("xunlei_%d", time.Now().Unix())
+	}
+
+	saved, err := s.app.accounts.SaveCredential(provider.PanXunlei, key, nick, finalCred, avatar)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "加密保存迅雷账号失败: "+err.Error())
+		return
+	}
+	if rm := strings.TrimSpace(remark); rm != "" {
+		_ = s.app.accounts.SetRemark(provider.PanXunlei, saved.Key, rm)
+		saved.Remark = rm
+	}
+	_ = s.app.accounts.SetPrimary(provider.PanXunlei, saved.Key)
+	s.app.invalidatePanClients(provider.PanXunlei)
+	sp := s.tryFetchSpace(r.Context(), provider.PanXunlei)
+	s.app.logs.Info(fmt.Sprintf("迅雷云盘%s登录成功：%s (key=%s)", methodLabel, saved.Nick, saved.Key))
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"kind":    provider.PanXunlei,
 		"account": toAccountView(*saved),
 		"space":   sp,
 	})
@@ -337,7 +897,7 @@ func (s *HTTPServer) handleAccountSwitch(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusNotFound, err.Error())
 		return
 	}
-	s.app.invalidateAllClients()
+	s.app.invalidatePanClients(kind)
 	s.app.logs.Info(fmt.Sprintf("已切换 %s 主账号为 %s", kind.DisplayName(), body.Key))
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
@@ -349,26 +909,28 @@ func (s *HTTPServer) handleAccountValidate(w http.ResponseWriter, r *http.Reques
 		Key  string `json:"key"`
 	}
 	_ = decodeJSON(w, r, &body)
-	cl, accKey, err := s.app.getQuarkClient(body.Key)
+	kind := parseKindQuery(body.Kind)
+	prov, accKey, err := s.app.getProvider(kind, body.Key)
 	if err != nil {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "kind": kind, "error": err.Error()})
 		return
 	}
-	valid, nick, verr := cl.Validate(r.Context())
+	valid, nick, verr := prov.Validate(r.Context())
 	if !valid || verr != nil {
 		msg := "登录态已失效"
 		if verr != nil {
 			msg = verr.Error()
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": msg})
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "kind": kind, "error": msg})
 		return
 	}
-	sp, _ := cl.GetCapacity(r.Context())
+	sp, _ := prov.GetSpace(r.Context())
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":          true,
+		"kind":        kind,
 		"account_key": accKey,
 		"nick":        nick,
-		"avatar_url":  cl.AvatarURL(),
+		"avatar_url":  prov.AvatarURL(),
 		"space":       sp,
 	})
 }
@@ -420,12 +982,63 @@ func (s *HTTPServer) handleAccountExport(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	kind := parseKindQuery(body.Kind)
-	ck, err := s.app.accounts.ExportCookie(kind, body.Key)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
+
+	switch kind {
+	case provider.PanQuark, provider.PanUC:
+		ck, err := s.app.accounts.ExportCookie(kind, body.Key)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":         true,
+			"kind":       kind,
+			"cookie":     ck,
+			"credential": ck,
+		})
+
+	case provider.PanAliyun:
+		cred, err := s.app.accounts.ExportCredential(kind, body.Key)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		payload, _ := json.Marshal(map[string]string{
+			"refresh_token": cred.AliyunRefreshToken,
+			"access_token":  cred.AliyunAccessToken,
+			"user_id":       cred.AliyunUserID,
+		})
+		out := string(payload)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":         true,
+			"kind":       kind,
+			"cookie":     out,
+			"credential": out,
+		})
+
+	case provider.PanXunlei:
+		cred, err := s.app.accounts.ExportCredential(kind, body.Key)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		out := xunlei.BuildRecord(
+			cred.XunleiPanToken,
+			cred.XunleiRefreshToken,
+			cred.XunleiUserID,
+			cred.XunleiDeviceID,
+			cred.XunleiCaptchaToken,
+		)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":         true,
+			"kind":       kind,
+			"cookie":     out,
+			"credential": out,
+		})
+
+	default:
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("不支持的网盘类型: %s", kind))
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "cookie": ck})
 }
 
 func parseKindQuery(raw string) provider.PanKind {

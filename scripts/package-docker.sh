@@ -245,8 +245,9 @@ cat > "${OUT_DIR}/README-DOCKER.md" <<EOF
 - 环境变量已内置默认值（\`TZ=Asia/Shanghai\`、\`GEZI_ADDR=0.0.0.0:8976\`、\`GEZI_DATA_DIR=/config\`、\`GEZI_DOWNLOAD_DIR=/downloads\`），无需额外填写即可启动。
 
 **方式 B：Docker Compose / Container Manager 项目**
-将同目录的 \`docker-compose.yml\` 中的 \`/volume1/downloads\` 改为你的实际共享文件夹路径后启动：
+先提前创建宿主机挂载目录（群晖 NAS 上若挂载目录不存在，\`docker compose up\` 会报错或以 root 自动建出不可写目录），再修改同目录 \`docker-compose.yml\` 中的 \`/volume1/downloads\` 为你的实际共享文件夹路径并启动：
 \`\`\`bash
+mkdir -p /volume1/docker/gezi-web/config /volume1/downloads
 docker compose up -d
 \`\`\`
 
@@ -255,7 +256,7 @@ docker compose up -d
 \`\`\`
 http://<群晖局域网IP>:8976
 \`\`\`
-进入「账号管理」使用夸克 App 扫码或粘贴 Cookie 登录，即可解析分享链接或浏览我的网盘并高速下载到 \`/downloads\`。
+进入「账号管理」登录夸克（扫码/Cookie）、UC（Cookie）、阿里云盘（扫码/Token）或迅雷云盘（短信/密码/Token），即可解析四家网盘分享链接或浏览我的网盘并高速下载到 \`/downloads\`。
 
 ## 常用环境变量
 

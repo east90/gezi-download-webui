@@ -1,19 +1,80 @@
-/* GeZi-Web —— 零依赖原生 ES6 前端交互引擎 */
+/* GeZi-Web —— 零依赖原生 ES6 四网盘前端交互引擎 */
 (function () {
   'use strict';
+
+  const PAN_ORDER = ['quark', 'uc', 'aliyun', 'xunlei'];
+  const PAN_META = {
+    quark: {
+      name: '夸克网盘',
+      short: '夸',
+      exportLabel: '导出 Cookie',
+      qrTitle: '夸克 App 扫码登录',
+      qrScanPrompt: '请使用手机夸克 App 扫一扫',
+      manualTitle: '粘贴夸克 Cookie 登录',
+      manualBtn: '粘贴 Cookie 登录',
+      manualGuide: '在浏览器打开 <code>pan.quark.cn</code> 登录，按 <code>F12</code> → Network 复制请求头里的 <code>Cookie</code>（含 <code>__puus</code> / <code>__pus</code>），或直接粘贴 Cookie-Editor JSON。',
+      manualSnippet: 'copy(document.cookie)',
+      manualPlaceholder: '粘贴夸克 Cookie 字符串或 Cookie-Editor JSON…',
+      desc: '独立加密目录 <code>accounts/quark/</code>（AES-256-GCM · 0600），支持扫码/Cookie、多账号无感切换与 __puus 自动续期',
+    },
+    uc: {
+      name: 'UC网盘',
+      short: 'UC',
+      exportLabel: '导出 Cookie',
+      manualTitle: '粘贴 UC 网盘 Cookie 登录',
+      manualBtn: '粘贴 UC Cookie 登录',
+      manualGuide: '在浏览器打开 <code>drive.uc.cn</code> 登录，按 <code>F12</code> → Network 复制请求头里的 <code>Cookie</code>（需同时包含非空 <code>__pus</code> 与 <code>__puus</code>），也支持 Cookie-Editor JSON。',
+      manualSnippet: 'copy(document.cookie)',
+      manualPlaceholder: '粘贴 UC 网盘 Cookie 字符串（需含 __pus 与 __puus）或 Cookie-Editor JSON…',
+      desc: '独立加密目录 <code>accounts/uc/</code>（AES-256-GCM · 0600），支持大文件免转存三入口择优直下与 __puus 自动续期',
+    },
+    aliyun: {
+      name: '阿里云盘',
+      short: '阿',
+      exportLabel: '导出 Token',
+      qrTitle: '阿里云盘 App 扫码登录',
+      qrScanPrompt: '请使用手机阿里云盘 App 扫一扫',
+      manualTitle: '粘贴阿里云盘 Token / JSON 登录',
+      manualBtn: '粘贴 Token 登录',
+      manualGuide: '推荐直接点击「阿里云盘 App 扫码登录」；也可在 <code>alipan.com</code> 按 <code>F12</code> → Console 执行下方命令复制完整 <code>token</code> JSON（含 <code>refresh_token</code> 可长效自动轮换）。',
+      manualSnippet: "copy(localStorage.getItem('token'))",
+      manualPlaceholder: '粘贴 localStorage token JSON、refresh_token 或短期 access_token…',
+      desc: '独立加密目录 <code>accounts/aliyun/</code>（AES-256-GCM · 0600），内置 secp256k1 设备会话签名、OAuth 单飞令牌轮换与资源库/备份盘切换',
+    },
+    xunlei: {
+      name: '迅雷云盘',
+      short: '迅',
+      exportLabel: '导出 xlrec 凭据',
+      manualTitle: '粘贴迅雷云盘 Token / JSON 登录',
+      manualBtn: '粘贴网页 Token 登录',
+      manualGuide: '支持粘贴 <code>xlrec:</code> 导出串、裸 <code>pan_token</code>，或在 <code>pan.xunlei.com</code> 按 <code>F12</code> → Console 执行下方命令复制含 <code>credentials_*</code> 与 <code>captcha_*</code> 的 JSON。',
+      manualSnippet: "copy(JSON.stringify(Object.fromEntries(Object.entries(localStorage).filter(([k])=>/credentials|captcha|device/i.test(k)))))",
+      manualPlaceholder: '粘贴 xlrec: 凭据串、pan.xunlei.com localStorage JSON 或 pan_token…',
+      desc: '独立加密目录 <code>accounts/xunlei/</code>（AES-256-GCM · 0600），支持短信/密码原生登录、App/Web 双通道自动续期与 10x 提速直链',
+    },
+  };
+
+  function emptyPanSummary() {
+    return { accounts: [], primary: null, space: { total: 0, used: 0 } };
+  }
 
   const state = {
     version: '',
     platform: { vlc_available: false, can_reveal: false },
     settings: null,
     pans: [],
-    accounts: [],
-    primaryAccount: null,
-    space: { total: 0, used: 0 },
+    accountsByPan: {
+      quark: emptyPanSummary(),
+      uc: emptyPanSummary(),
+      aliyun: emptyPanSummary(),
+      xunlei: emptyPanSummary(),
+    },
+    accountTab: 'quark',
 
     // 分享浏览状态
     share: {
       ref: null,
+      capabilities: null,
       stoken: '',
       path: [], // [{ fid, name }]
       items: [],
@@ -24,6 +85,7 @@
     // 我的网盘浏览状态
     drive: {
       kind: 'quark',
+      aliyunDriveType: 'resource',
       path: [{ fid: '0', name: '全部文件' }],
       items: [],
       selected: new Set(),
@@ -43,8 +105,11 @@
     // 日志
     logs: [],
 
-    // QR 登录轮询
-    qr: { sessionId: '', timer: null },
+    // QR 登录轮询（支持 quark / aliyun）
+    qr: { kind: 'quark', sessionId: '', timer: null },
+
+    // 迅雷短信登录会话
+    xlSMS: { sessionId: '', countdownTimer: null, countdown: 0 },
 
     // 导出弹窗上下文
     exportCtx: { source: '', format: 'plain', redact: false },
@@ -54,6 +119,24 @@
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => (
     { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]
   ));
+
+  function panName(kind) {
+    return PAN_META[kind]?.name || kind || '网盘';
+  }
+
+  function panBadgeHTML(kind) {
+    const k = PAN_META[kind] ? kind : 'quark';
+    return `<span class="pan-badge pan-${k}">${esc(panName(k))}</span>`;
+  }
+
+  function buildShareURL(kind, shareId) {
+    switch (kind) {
+      case 'uc': return `https://drive.uc.cn/s/${shareId}`;
+      case 'aliyun': return `https://www.alipan.com/s/${shareId}`;
+      case 'xunlei': return `https://pan.xunlei.com/s/${shareId}`;
+      default: return `https://pan.quark.cn/s/${shareId}`;
+    }
+  }
 
   function fmtBytes(n) {
     if (!n || n < 0) return '0 B';
@@ -78,7 +161,7 @@
     el.className = `toast ${kind}`;
     el.textContent = msg;
     stack.appendChild(el);
-    setTimeout(() => el.remove(), 3600);
+    setTimeout(() => el.remove(), 3800);
   }
 
   async function api(method, path, body) {
@@ -95,7 +178,10 @@
     let data = {};
     try { data = text ? JSON.parse(text) : {}; } catch (_) { data = { error: text }; }
     if (!resp.ok) {
-      throw new Error(data.error || `请求失败 (HTTP ${resp.status})`);
+      const err = new Error(data.error || `请求失败 (HTTP ${resp.status})`);
+      err.status = resp.status;
+      err.data = data;
+      throw err;
     }
     return data;
   }
@@ -114,7 +200,7 @@
     document.querySelectorAll('.nav-item').forEach((b) => b.classList.toggle('active', b.dataset.view === name));
     document.querySelectorAll('.view').forEach((v) => v.classList.toggle('active', v.id === 'view-' + name));
     if (name === 'library') refreshLibrary();
-    if (name === 'accounts') refreshAccounts();
+    if (name === 'accounts') refreshAccounts(state.accountTab);
     if (name === 'settings') refreshLogs();
   }
 
@@ -137,15 +223,38 @@
 
       applyPlatformCapabilities();
       applySettingsToUI(state.settings);
-      renderReservedPans();
-      updateAccountState(data.accounts || [], data.primary_account, data.space);
+
+      const byPan = data.accounts_by_pan || {};
+      for (const k of PAN_ORDER) {
+        const item = byPan[k];
+        if (item) {
+          state.accountsByPan[k] = {
+            accounts: item.accounts || [],
+            primary: item.primary || null,
+            space: item.space || { total: 0, used: 0 },
+          };
+        } else if (k === 'quark') {
+          state.accountsByPan.quark = {
+            accounts: data.accounts || [],
+            primary: data.primary_account || null,
+            space: data.space || { total: 0, used: 0 },
+          };
+        }
+      }
+      syncAllAccountIndicators();
+      renderAccountsView();
+
       setAllTasks(data.tasks || []);
       state.favorites = data.favorites || [];
       state.shareHistory = data.share_history || [];
       state.dlHistory = data.download_history || [];
       renderLibrary();
 
-      if (data.primary_account && !data.primary_account.credential_unreadable) {
+      // 优先选一个已登录网盘预加载「我的网盘」
+      const loggedPan = PAN_ORDER.find((k) => isPanOnline(k)) || 'quark';
+      state.drive.kind = loggedPan;
+      updateDrivePanChips();
+      if (isPanOnline(loggedPan)) {
         loadDriveDir('0', [{ fid: '0', name: '全部文件' }]);
       }
       refreshLogs();
@@ -200,120 +309,215 @@
     es.addEventListener('auth_expired', (ev) => {
       try {
         const d = JSON.parse(ev.data);
-        toast(d.message || '账号登录态已失效，请前往账号管理重新扫码或更新 Cookie', 'warn');
-        refreshAccounts();
+        toast(d.message || '账号登录态已失效，请前往账号管理重新登录', 'warn');
+        refreshAccounts(d.pan_kind || state.accountTab);
       } catch (_) {}
     });
   }
 
-  // ---------------- 账号管理与扫码登录 ----------------
+  // ---------------- 四网盘账号管理与状态联动 ----------------
 
-  function updateAccountState(accounts, primary, space) {
-    state.accounts = accounts || [];
-    state.primaryAccount = primary || null;
-    if (space) state.space = space;
+  function isPanOnline(kind) {
+    const p = state.accountsByPan[kind]?.primary;
+    return !!(p && !p.credential_unreadable);
+  }
 
-    const dot = $('nav-account-dot');
+  function syncAllAccountIndicators() {
+    const onlinePans = PAN_ORDER.filter((k) => isPanOnline(k));
+    const navDot = $('nav-account-dot');
+    navDot.classList.toggle('online', onlinePans.length > 0);
+
+    // 侧边栏四网盘小点 + 主状态展示
+    for (const k of PAN_ORDER) {
+      const online = isPanOnline(k);
+      const sum = state.accountsByPan[k];
+      const count = sum.accounts.length;
+      const miniDot = document.querySelector(`[data-mini-pan="${k}"]`);
+      if (miniDot) {
+        miniDot.classList.toggle('online', online);
+        miniDot.title = `${panName(k)}：${online ? (sum.primary.remark || sum.primary.nick || sum.primary.key) : '未登录'}`;
+      }
+      const chipDot = document.querySelector(`[data-chip-dot="${k}"]`);
+      if (chipDot) chipDot.classList.toggle('online', online);
+      const accDot = document.querySelector(`[data-acc-dot="${k}"]`);
+      if (accDot) accDot.classList.toggle('online', online);
+      const accCount = document.querySelector(`[data-acc-count="${k}"]`);
+      if (accCount) accCount.textContent = String(count);
+    }
+
     const av = $('sidebar-avatar');
     const nameEl = $('sidebar-account-name');
     const subEl = $('sidebar-account-space');
 
-    if (primary && !primary.credential_unreadable) {
-      dot.classList.add('online');
-      const disp = primary.remark || primary.nick || primary.key;
+    if (onlinePans.length === 0) {
+      av.textContent = '?';
+      nameEl.textContent = '未登录网盘';
+      subEl.textContent = '支持夸克 / UC / 阿里 / 迅雷';
+    } else if (onlinePans.length === 1) {
+      const k = onlinePans[0];
+      const sum = state.accountsByPan[k];
+      const p = sum.primary;
+      const disp = p.remark || p.nick || p.key;
       nameEl.textContent = disp;
-      if (primary.avatar_url) {
-        av.innerHTML = `<img src="${esc(primary.avatar_url)}" alt="">`;
+      if (p.avatar_url) av.innerHTML = `<img src="${esc(p.avatar_url)}" alt="">`;
+      else av.textContent = (disp || PAN_META[k].short).slice(0, 1).toUpperCase();
+      subEl.textContent = sum.space?.total > 0
+        ? `${panName(k)} · ${fmtBytes(sum.space.used)} / ${fmtBytes(sum.space.total)}`
+        : `${panName(k)}已登录`;
+    } else {
+      const firstPan = onlinePans[0];
+      const p = state.accountsByPan[firstPan].primary;
+      if (p.avatar_url) av.innerHTML = `<img src="${esc(p.avatar_url)}" alt="">`;
+      else av.textContent = String(onlinePans.length);
+      nameEl.textContent = `已登录 ${onlinePans.length} / 4 家网盘`;
+      subEl.textContent = onlinePans.map((k) => panName(k).replace('网盘', '').replace('云盘', '')).join(' · ');
+    }
+
+    updateDriveSpaceDisplay(state.drive.kind);
+  }
+
+  function updateDriveSpaceDisplay(kind) {
+    const sp = state.accountsByPan[kind]?.space || { total: 0, used: 0 };
+    if (sp.total > 0) {
+      const pct = Math.min(100, Math.round((sp.used / sp.total) * 100));
+      $('drive-space-text').textContent = `${fmtBytes(sp.used)} / ${fmtBytes(sp.total)}`;
+      $('drive-space-fill').style.width = pct + '%';
+    } else {
+      $('drive-space-text').textContent = isPanOnline(kind) ? `${panName(kind)} 已登录` : '未登录';
+      $('drive-space-fill').style.width = '0%';
+    }
+  }
+
+  async function refreshAccounts(kind) {
+    const target = PAN_META[kind] ? kind : state.accountTab;
+    try {
+      const data = await api('GET', `/api/v1/accounts?kind=${encodeURIComponent(target)}`);
+      state.accountsByPan[target] = {
+        accounts: data.accounts || [],
+        primary: data.primary || null,
+        space: data.space || { total: 0, used: 0 },
+      };
+      syncAllAccountIndicators();
+      renderAccountsView();
+    } catch (err) {
+      toast(`加载${panName(target)}账号失败：${err.message}`, 'err');
+    }
+  }
+
+  function selectAccountTab(kind) {
+    if (!PAN_META[kind]) return;
+    state.accountTab = kind;
+    document.querySelectorAll('#account-pan-tabs .pan-chip').forEach((b) => {
+      b.classList.toggle('active', b.dataset.accPan === kind);
+    });
+    renderAccountsView();
+    refreshAccounts(kind);
+  }
+
+  function renderAccountsView() {
+    const kind = state.accountTab;
+    const meta = PAN_META[kind];
+    const sum = state.accountsByPan[kind] || emptyPanSummary();
+
+    // 动态切换右上角登录按钮组合
+    const supportsQR = kind === 'quark' || kind === 'aliyun';
+    const isXunlei = kind === 'xunlei';
+    const qrBtn = $('btn-open-qr-login');
+    qrBtn.classList.toggle('hidden', !supportsQR);
+    if (supportsQR) qrBtn.textContent = meta.qrTitle;
+
+    $('btn-open-xl-sms').classList.toggle('hidden', !isXunlei);
+    $('btn-open-xl-pwd').classList.toggle('hidden', !isXunlei);
+
+    const cookieBtn = $('btn-open-cookie-login');
+    cookieBtn.textContent = meta.manualBtn;
+    cookieBtn.className = 'btn ' + (kind === 'uc' ? 'btn-primary' : 'btn-secondary');
+
+    $('account-panel-title').textContent = `${meta.name}账号`;
+    $('account-panel-desc').innerHTML = meta.desc;
+
+    if (sum.primary && !sum.primary.credential_unreadable) {
+      if (sum.space?.total > 0) {
+        const pct = Math.min(100, Math.round((sum.space.used / sum.space.total) * 100));
+        $('account-space-badge').textContent = `已用 ${fmtBytes(sum.space.used)} / ${fmtBytes(sum.space.total)} (${pct}%)`;
       } else {
-        av.textContent = (disp || 'Q').slice(0, 1).toUpperCase();
-      }
-      if (state.space.total > 0) {
-        const pct = Math.min(100, Math.round((state.space.used / state.space.total) * 100));
-        const txt = `${fmtBytes(state.space.used)} / ${fmtBytes(state.space.total)}`;
-        subEl.textContent = txt;
-        $('drive-space-text').textContent = txt;
-        $('drive-space-fill').style.width = pct + '%';
-        $('account-space-badge').textContent = `已用 ${txt} (${pct}%)`;
-      } else {
-        subEl.textContent = '夸克网盘已登录';
         $('account-space-badge').textContent = '已登录';
       }
     } else {
-      dot.classList.remove('online');
-      av.textContent = '?';
-      nameEl.textContent = primary ? '凭据无法解密' : '未登录夸克';
-      subEl.textContent = '点击扫码或导入 Cookie';
-      $('account-space-badge').textContent = '未登录';
+      $('account-space-badge').textContent = sum.primary ? '凭据无法解密' : '未登录';
     }
-    renderAccounts();
-  }
 
-  async function refreshAccounts() {
-    try {
-      const data = await api('GET', '/api/v1/accounts?kind=quark');
-      updateAccountState(data.accounts, data.primary, data.space);
-    } catch (err) {
-      toast('加载账号失败：' + err.message, 'err');
-    }
-  }
-
-  function renderAccounts() {
-    const box = $('quark-account-list');
-    if (!state.accounts.length) {
-      box.innerHTML = '<div class="empty-cell">暂无已保存夸克账号，点击右上角「夸克 App 扫码登录」或「粘贴 Cookie 登录」</div>';
-      return;
-    }
-    box.innerHTML = state.accounts.map((a) => {
-      const title = a.remark || a.nick || a.key;
-      const avatar = a.avatar_url
-        ? `<img src="${esc(a.avatar_url)}" alt="">`
-        : esc((title || 'Q').slice(0, 1).toUpperCase());
-      return `
-        <div class="account-card ${a.is_primary ? 'primary' : ''}">
-          <div class="account-card-head">
-            <div class="avatar-circle">${avatar}</div>
-            <div class="flex-1">
-              <div class="list-row-title">
-                <span>${esc(title)}</span>
-                ${a.is_primary ? '<span class="badge badge-info">主账号</span>' : ''}
-                ${a.credential_unreadable ? '<span class="badge badge-err">凭据无法解密</span>' : ''}
+    const box = $('active-pan-account-list');
+    if (!sum.accounts.length) {
+      box.innerHTML = `<div class="empty-cell">暂无已保存${esc(meta.name)}账号，请使用上方按钮登录</div>`;
+    } else {
+      box.innerHTML = sum.accounts.map((a) => {
+        const title = a.remark || a.nick || a.key;
+        const avatar = a.avatar_url
+          ? `<img src="${esc(a.avatar_url)}" alt="">`
+          : esc((title || meta.short).slice(0, 1).toUpperCase());
+        return `
+          <div class="account-card ${a.is_primary ? 'primary' : ''}">
+            <div class="account-card-head">
+              <div class="avatar-circle">${avatar}</div>
+              <div class="flex-1">
+                <div class="list-row-title">
+                  <span>${esc(title)}</span>
+                  ${a.is_primary ? '<span class="badge badge-info">主账号</span>' : ''}
+                  ${a.credential_unreadable ? '<span class="badge badge-err">凭据无法解密</span>' : ''}
+                </div>
+                <div class="muted">昵称：${esc(a.nick || '-')} · Key：${esc(a.key)}</div>
               </div>
-              <div class="muted">昵称：${esc(a.nick || '-')} · Key：${esc(a.key)}</div>
+            </div>
+            <div class="account-card-actions">
+              ${a.is_primary ? '' : `<button class="btn btn-sm btn-secondary" data-acc-act="switch" data-kind="${kind}" data-key="${esc(a.key)}">设为主账号</button>`}
+              <button class="btn btn-sm btn-ghost" data-acc-act="remark" data-kind="${kind}" data-key="${esc(a.key)}" data-remark="${esc(a.remark || '')}">改备注</button>
+              <button class="btn btn-sm btn-ghost" data-acc-act="export" data-kind="${kind}" data-key="${esc(a.key)}">${esc(meta.exportLabel)}</button>
+              <button class="btn btn-sm btn-danger" data-acc-act="delete" data-kind="${kind}" data-key="${esc(a.key)}">删除</button>
             </div>
           </div>
-          <div class="account-card-actions">
-            ${a.is_primary ? '' : `<button class="btn btn-sm btn-secondary" data-acc-act="switch" data-key="${esc(a.key)}">设为主账号</button>`}
-            <button class="btn btn-sm btn-ghost" data-acc-act="remark" data-key="${esc(a.key)}" data-remark="${esc(a.remark || '')}">改备注</button>
-            <button class="btn btn-sm btn-ghost" data-acc-act="export" data-key="${esc(a.key)}">导出 Cookie</button>
-            <button class="btn btn-sm btn-danger" data-acc-act="delete" data-key="${esc(a.key)}">删除</button>
+        `;
+      }).join('');
+    }
+
+    // 渲染四网盘总览卡片
+    const ovBox = $('pan-overview-grid');
+    ovBox.innerHTML = PAN_ORDER.map((k) => {
+      const pMeta = state.pans.find((p) => p.kind === k);
+      const s = state.accountsByPan[k] || emptyPanSummary();
+      const online = isPanOnline(k);
+      const primaryLabel = online ? (s.primary.remark || s.primary.nick || s.primary.key) : '未登录';
+      return `
+        <div class="reserved-card ${k === kind ? 'active' : ''}" data-jump-pan="${k}">
+          <div class="list-row-title">
+            ${panBadgeHTML(k)}
+            <span class="badge ${online ? 'badge-ok' : 'badge-muted'}">${online ? '在线' : '未登录'}</span>
+            ${pMeta ? `<span class="badge badge-muted">预算 ${pMeta.default_budget} 路</span>` : ''}
           </div>
+          <div class="muted">主账号：${esc(primaryLabel)}（共 ${s.accounts.length} 个）</div>
+          <div class="muted">${esc(pMeta?.capabilities?.note || '')}</div>
         </div>
       `;
     }).join('');
   }
 
-  function renderReservedPans() {
-    const box = $('reserved-pan-grid');
-    const others = state.pans.filter((p) => p.kind !== 'quark');
-    box.innerHTML = others.map((p) => `
-      <div class="reserved-card">
-        <div class="list-row-title">
-          <span>${esc(p.name)}</span>
-          <span class="badge badge-muted">预算 ${p.default_budget} 路</span>
-        </div>
-        <div class="muted">${esc(p.credential_hint || '')}</div>
-        <div class="muted">${esc(p.capabilities?.note || '协议适配层后续接入')}</div>
-      </div>
-    `).join('');
-  }
+  // ---------------- 扫码登录（夸克 / 阿里云盘） ----------------
 
-  async function startQRLogin() {
+  async function startQRLogin(kindOverride) {
+    const kind = kindOverride || state.accountTab;
+    if (kind !== 'quark' && kind !== 'aliyun') {
+      toast(`${panName(kind)}不支持扫码登录`, 'warn');
+      return;
+    }
     stopQRPoll();
+    state.qr.kind = kind;
+    const meta = PAN_META[kind];
+    $('modal-qr-title').textContent = meta.qrTitle;
     openModal('modal-qr');
-    $('qr-svg-box').textContent = '正在申请夸克登录二维码…';
-    setQRStatus('请使用手机夸克 App 扫一扫', '');
+    $('qr-svg-box').textContent = `正在申请${meta.name}登录二维码…`;
+    setQRStatus(meta.qrScanPrompt, '');
     try {
-      const res = await api('POST', '/api/v1/accounts/qr/start', {});
+      const res = await api('POST', '/api/v1/accounts/qr/start', { kind });
       state.qr.sessionId = res.session_id;
       $('qr-svg-box').innerHTML = res.qr_svg;
       state.qr.timer = setInterval(pollQRLogin, 2000);
@@ -325,21 +529,25 @@
 
   async function pollQRLogin() {
     if (!state.qr.sessionId) return;
+    const kind = state.qr.kind;
+    const meta = PAN_META[kind] || PAN_META.quark;
     try {
       const res = await api('GET', '/api/v1/accounts/qr/poll?session_id=' + encodeURIComponent(state.qr.sessionId));
       if (res.stage === 'waiting_scan') {
-        setQRStatus('请使用手机夸克 App 扫一扫', '');
+        setQRStatus(res.message || meta.qrScanPrompt, '');
       } else if (res.stage === 'scanned_wait_confirm') {
-        setQRStatus('已扫码，请在手机端点击「确认登录」', 'scanned');
+        setQRStatus(res.message || '已扫码，请在手机端点击「确认登录」', 'scanned');
       } else if (res.stage === 'expired') {
-        setQRStatus('二维码已过期，请点击下方刷新', 'expired');
+        setQRStatus(res.message || '二维码已过期，请点击下方刷新', 'expired');
         stopQRPoll();
       } else if (res.stage === 'got_ticket' && res.logged_in) {
         setQRStatus(`登录成功！欢迎 ${res.account?.nick || ''}`, 'success');
         stopQRPoll();
-        toast('夸克扫码登录成功', 'ok');
-        await refreshAccounts();
-        loadDriveDir('0', [{ fid: '0', name: '全部文件' }]);
+        toast(`${meta.name}扫码登录成功`, 'ok');
+        await refreshAccounts(kind);
+        if (state.drive.kind === kind) {
+          loadDriveDir('0', [{ fid: '0', name: '全部文件' }]);
+        }
         setTimeout(() => closeModal('modal-qr'), 900);
       } else if (res.error) {
         setQRStatus(res.error, 'expired');
@@ -362,6 +570,54 @@
     state.qr.sessionId = '';
   }
 
+  // ---------------- 手动凭据导入弹窗（四网盘自适应） ----------------
+
+  function openManualCredentialModal(kindOverride) {
+    const kind = kindOverride || state.accountTab;
+    state.accountTab = kind;
+    const meta = PAN_META[kind] || PAN_META.quark;
+    $('modal-cookie-title').textContent = meta.manualTitle;
+    $('modal-cookie-guide').innerHTML = meta.manualGuide;
+    $('cookie-input').value = '';
+    $('cookie-input').placeholder = meta.manualPlaceholder;
+    $('cookie-remark').value = '';
+    const snippetBox = $('modal-cookie-snippet-box');
+    if (meta.manualSnippet) {
+      $('modal-cookie-snippet').textContent = meta.manualSnippet;
+      snippetBox.classList.remove('hidden');
+    } else {
+      snippetBox.classList.add('hidden');
+    }
+    openModal('modal-cookie');
+  }
+
+  // ---------------- 迅雷短信 / 密码原生登录弹窗 ----------------
+
+  function resetXunleiSMSModal() {
+    $('xl-sms-verify-alert').classList.add('hidden');
+    $('xl-sms-code').value = '';
+    $('xl-sms-remark').value = '';
+  }
+
+  function startSMSCountdown(sec) {
+    if (state.xlSMS.countdownTimer) clearInterval(state.xlSMS.countdownTimer);
+    state.xlSMS.countdown = sec;
+    const btn = $('btn-xl-sms-send');
+    btn.disabled = true;
+    btn.textContent = `${sec}s 后重发`;
+    state.xlSMS.countdownTimer = setInterval(() => {
+      state.xlSMS.countdown--;
+      if (state.xlSMS.countdown <= 0) {
+        clearInterval(state.xlSMS.countdownTimer);
+        state.xlSMS.countdownTimer = null;
+        btn.disabled = false;
+        btn.textContent = '发送验证码';
+      } else {
+        btn.textContent = `${state.xlSMS.countdown}s 后重发`;
+      }
+    }, 1000);
+  }
+
   // ---------------- 分享链接解析与多选浏览 ----------------
 
   async function parseShare(rawText, passcode) {
@@ -375,13 +631,14 @@
     try {
       const res = await api('POST', '/api/v1/share/parse', { text: input, passcode: pwd });
       state.share.ref = res.ref;
-      state.share.stoken = res.stoken;
+      state.share.capabilities = res.capabilities || null;
+      state.share.stoken = res.stoken || '';
       state.share.path = [{ fid: res.ref.start_fid || '0', name: '分享根目录' }];
       state.share.items = res.items || [];
       state.share.selected.clear();
       state.share.lastClickIdx = -1;
       if (res.ref.passcode) $('share-pwd-input').value = res.ref.passcode;
-      $('share-status-hint').textContent = `解析成功 · 共 ${state.share.items.length} 项`;
+      $('share-status-hint').textContent = `${panName(res.ref.kind)}解析成功 · 共 ${state.share.items.length} 项`;
       $('btn-share-fav-link').disabled = false;
       renderShareTable();
     } catch (err) {
@@ -404,10 +661,11 @@
       } else {
         state.share.path.push({ fid, name });
       }
+      if (res.stoken) state.share.stoken = res.stoken;
       state.share.items = res.items || [];
       state.share.selected.clear();
       state.share.lastClickIdx = -1;
-      $('share-status-hint').textContent = `当前目录 ${state.share.items.length} 项`;
+      $('share-status-hint').textContent = `${panName(state.share.ref.kind)} · 当前目录 ${state.share.items.length} 项`;
       renderShareTable();
     } catch (err) {
       toast('读取目录失败：' + err.message, 'err');
@@ -419,10 +677,11 @@
     if (!state.share.ref) {
       bc.innerHTML = '<span class="muted">请先解析一条分享链接</span>';
     } else {
-      bc.innerHTML = state.share.path.map((p, idx) => {
+      const crumbs = state.share.path.map((p, idx) => {
         const isLast = idx === state.share.path.length - 1;
         return `${idx > 0 ? '<span class="crumb-sep">/</span>' : ''}<button class="crumb ${isLast ? 'active' : ''}" data-share-crumb="${idx}">${esc(p.name)}</button>`;
       }).join('');
+      bc.innerHTML = `${panBadgeHTML(state.share.ref.kind)}${crumbs}`;
     }
     const q = ($('share-search').value || '').trim().toLowerCase();
     const visible = state.share.items.filter((it) => !q || (it.name || '').toLowerCase().includes(q));
@@ -433,13 +692,25 @@
   function updateShareActionBar() {
     const chosen = state.share.items.filter((it) => state.share.selected.has(it.fid));
     const hasSel = chosen.length > 0;
+    const kind = state.share.ref?.kind || 'quark';
+    const supportsFree = state.share.capabilities ? !!state.share.capabilities.transfer_free : (kind !== 'xunlei');
     const totalSize = chosen.reduce((acc, it) => acc + (it.is_dir ? 0 : (it.size || 0)), 0);
     const dirCount = chosen.filter((it) => it.is_dir).length;
     $('share-selected-summary').textContent = hasSel
       ? `已选 ${chosen.length} 项${dirCount ? `（含 ${dirCount} 个文件夹）` : ''} · 文件大小 ${fmtBytes(totalSize)}`
       : '未选择文件（按住 Shift 点击可连选）';
     $('btn-share-dl-auto').disabled = !hasSel;
-    $('btn-share-dl-free').disabled = !hasSel;
+    const freeBtn = $('btn-share-dl-free');
+    freeBtn.disabled = !hasSel || !supportsFree;
+    if (kind === 'xunlei') {
+      freeBtn.title = '迅雷云盘官方协议不支持免转存直取，请使用智能下载或转存下载';
+    } else if (kind === 'uc') {
+      freeBtn.title = 'UC 网盘支持大文件免转存三入口择优直下';
+    } else if (kind === 'aliyun') {
+      freeBtn.title = '阿里云盘优先免转存直下，受限时自动降级转存 /GeZi 并在完成后清理';
+    } else {
+      freeBtn.title = '≤10MB 小文件免转存直接取链';
+    }
     $('btn-share-dl-save').disabled = !hasSel;
     $('btn-share-export').disabled = !hasSel;
     $('btn-share-fav-file').disabled = !hasSel;
@@ -455,7 +726,7 @@
         entries: chosen,
         mode,
       });
-      toast(`已加入 ${res.count || 0} 个下载任务`, 'ok');
+      toast(`已加入 ${res.count || 0} 个${panName(state.share.ref.kind)}下载任务`, 'ok');
       switchView('tasks');
     } catch (err) {
       toast('创建下载任务失败：' + err.message, 'err');
@@ -473,7 +744,6 @@
       const detector = new window.BarcodeDetector({ formats: ['qr_code'] });
       const bmp = await createImageBitmap(blob);
 
-      // 多轮尝试：原图 -> 2x 放大 -> 对比度增强 -> 中心区域裁剪
       const attempts = [
         () => bmp,
         () => renderCanvasVariant(bmp, 2.0, false, false),
@@ -516,28 +786,57 @@
     return c;
   }
 
-  // ---------------- 我的网盘浏览与下载 ----------------
+  // ---------------- 四网盘「我的网盘」浏览与下载 ----------------
+
+  function updateDrivePanChips() {
+    document.querySelectorAll('#drive-pan-bar .pan-chip').forEach((b) => {
+      b.classList.toggle('active', b.dataset.pan === state.drive.kind);
+    });
+    const aliSwitch = $('aliyun-drive-switch');
+    aliSwitch.classList.toggle('hidden', state.drive.kind !== 'aliyun');
+    document.querySelectorAll('#aliyun-drive-switch .seg-btn').forEach((b) => {
+      b.classList.toggle('active', b.dataset.driveType === state.drive.aliyunDriveType);
+    });
+    updateDriveSpaceDisplay(state.drive.kind);
+  }
 
   async function loadDriveDir(parentFid, newPath) {
+    updateDrivePanChips();
+    const kind = state.drive.kind;
+    let url = `/api/v1/drive/list?kind=${encodeURIComponent(kind)}&parent_id=${encodeURIComponent(parentFid)}`;
+    if (kind === 'aliyun') {
+      url += `&drive_type=${encodeURIComponent(state.drive.aliyunDriveType)}`;
+    }
     try {
-      const res = await api('GET', `/api/v1/drive/list?kind=${encodeURIComponent(state.drive.kind)}&parent_id=${encodeURIComponent(parentFid)}`);
+      const res = await api('GET', url);
       if (newPath) state.drive.path = newPath;
+      if (kind === 'aliyun' && res.drive_type) {
+        state.drive.aliyunDriveType = res.drive_type;
+        updateDrivePanChips();
+      }
       state.drive.items = res.items || [];
       state.drive.selected.clear();
       state.drive.lastClickIdx = -1;
-      if (res.space) updateAccountState(state.accounts, state.primaryAccount, res.space);
+      if (res.space) {
+        state.accountsByPan[kind].space = res.space;
+        syncAllAccountIndicators();
+      }
       renderDriveTable();
     } catch (err) {
+      state.drive.items = [];
+      state.drive.selected.clear();
+      updateDriveActionBar();
       $('drive-file-tbody').innerHTML = `<tr><td colspan="4" class="empty-cell">${esc(err.message)}</td></tr>`;
     }
   }
 
   function renderDriveTable() {
     const bc = $('drive-breadcrumbs');
-    bc.innerHTML = state.drive.path.map((p, idx) => {
+    const crumbs = state.drive.path.map((p, idx) => {
       const isLast = idx === state.drive.path.length - 1;
       return `${idx > 0 ? '<span class="crumb-sep">/</span>' : ''}<button class="crumb ${isLast ? 'active' : ''}" data-drive-crumb="${idx}">${esc(p.name)}</button>`;
     }).join('');
+    bc.innerHTML = `${panBadgeHTML(state.drive.kind)}${crumbs}`;
     const q = ($('drive-search').value || '').trim().toLowerCase();
     const visible = state.drive.items.filter((it) => !q || (it.name || '').toLowerCase().includes(q));
     renderFileRows($('drive-file-tbody'), visible, state.drive.selected, 'drive');
@@ -645,7 +944,7 @@
           default: return true;
         }
       })
-      .reverse(); // 新任务置顶
+      .reverse();
 
     if (!filtered.length) {
       listEl.innerHTML = '<div class="empty-state card">暂无匹配的传输任务</div>';
@@ -692,6 +991,7 @@
       <div class="card task-card" data-task-id="${esc(t.id)}">
         <div class="task-top">
           <div class="task-title-wrap">
+            ${panBadgeHTML(t.pan_kind || 'quark')}
             <span class="badge ${stateMeta[1]}">${stateMeta[0]}</span>
             <span class="badge badge-muted">${srcLabel}</span>
             <span class="task-name" title="${esc(t.dest)}">${esc(t.name)}</span>
@@ -762,6 +1062,7 @@
         const chosen = state.drive.items.filter((it) => state.drive.selected.has(it.fid));
         res = await api('POST', '/api/v1/drive/export', {
           kind: state.drive.kind,
+          drive_type: state.drive.kind === 'aliyun' ? state.drive.aliyunDriveType : '',
           entries: chosen,
           format: state.exportCtx.format,
           redact_cookie: state.exportCtx.redact,
@@ -797,7 +1098,6 @@
   }
 
   function renderLibrary() {
-    // Favorites
     const favBox = $('favorites-list');
     if (!state.favorites.length) {
       favBox.innerHTML = '<div class="empty-cell">暂无收藏条目</div>';
@@ -806,6 +1106,7 @@
         <div class="list-row">
           <div class="list-row-main">
             <div class="list-row-title">
+              ${panBadgeHTML(f.pan_kind || 'quark')}
               <span>${f.is_file ? '📄' : '🔗'} ${esc(f.name || f.share_id)}</span>
               ${validityBadge(f.validity)}
             </div>
@@ -824,7 +1125,6 @@
       `).join('');
     }
 
-    // Share History
     const shBox = $('share-history-list');
     if (!state.shareHistory.length) {
       shBox.innerHTML = '<div class="empty-cell">暂无解析历史</div>';
@@ -833,6 +1133,7 @@
         <div class="list-row">
           <div class="list-row-main">
             <div class="list-row-title">
+              ${panBadgeHTML(h.pan_kind || 'quark')}
               <span>${h.pinned ? '📌' : '🕘'} ${esc(h.name || h.pwd_id)}</span>
               ${validityBadge(h.validity)}
             </div>
@@ -851,7 +1152,6 @@
       `).join('');
     }
 
-    // Download History
     const dlBox = $('dl-history-list');
     if (!state.dlHistory.length) {
       dlBox.innerHTML = '<div class="empty-cell">暂无下载历史</div>';
@@ -877,30 +1177,45 @@
     }
   }
 
-  // ---------------- 设置与脱敏日志 ----------------
+  // ---------------- 设置与脱敏日志（四网盘独立并发滑块） ----------------
 
   function applySettingsToUI(s) {
     if (!s) return;
     $('set-outdir').value = s.out_dir || '';
     $('set-concurrent').value = s.concurrent_tasks || 3;
-    setTierUI(s.speed_tier || 0, s.threads_quark || s.threads || 256);
+    setTierUI(
+      s.speed_tier || 0,
+      s.threads_quark || s.threads || 256,
+      s.threads_uc || 256,
+      s.threads_aliyun || 64,
+      s.threads_xunlei || 16
+    );
     $('set-autoclean').checked = !!s.auto_clean;
     $('set-strictverify').checked = !!s.strict_verify;
     $('set-proxy').checked = !!s.use_system_proxy;
     applyTheme(s.theme || 'system');
   }
 
-  function setTierUI(tier, threadsVal) {
+  function setSliderVal(sliderId, labelId, min, max, val) {
+    const el = $(sliderId);
+    if (!el) return;
+    el.min = String(min);
+    el.max = String(max);
+    const v = Math.min(max, Math.max(min, Number(val || el.value || min)));
+    el.value = String(v);
+    $(labelId).textContent = String(v);
+  }
+
+  function setTierUI(tier, qVal, uVal, aVal, xVal) {
     const caps = [512, 1024, 3000];
     const cap = caps[tier] || 512;
     document.querySelectorAll('.tier-btn').forEach((b) => {
       b.classList.toggle('active', Number(b.dataset.tier) === Number(tier));
     });
-    const slider = $('set-threads-quark');
-    slider.max = String(cap);
-    const v = Math.min(cap, Math.max(16, Number(threadsVal || slider.value || 256)));
-    slider.value = String(v);
-    $('set-threads-label').textContent = String(v);
+    setSliderVal('set-threads-quark', 'set-threads-quark-label', 16, cap, qVal);
+    setSliderVal('set-threads-uc', 'set-threads-uc-label', 16, Math.min(cap, 512), uVal);
+    setSliderVal('set-threads-aliyun', 'set-threads-aliyun-label', 4, 64, aVal);
+    setSliderVal('set-threads-xunlei', 'set-threads-xunlei-label', 2, 16, xVal);
   }
 
   async function refreshLogs() {
@@ -1059,13 +1374,23 @@
       } catch (err) { toast('收藏失败：' + err.message, 'err'); }
     });
 
-    // 我的网盘控制
+    // 我的网盘：四网盘自由切换 + 阿里云盘资源库/备份盘切换
     $('drive-pan-bar').addEventListener('click', (e) => {
       const btn = e.target.closest('.pan-chip');
+      if (!btn || !btn.dataset.pan) return;
+      const nextKind = btn.dataset.pan;
+      if (!PAN_META[nextKind]) return;
+      state.drive.kind = nextKind;
+      state.drive.path = [{ fid: '0', name: '全部文件' }];
+      state.drive.items = [];
+      state.drive.selected.clear();
+      loadDriveDir('0', [{ fid: '0', name: '全部文件' }]);
+    });
+    $('aliyun-drive-switch').addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-drive-type]');
       if (!btn) return;
-      if (btn.dataset.pan !== 'quark') {
-        toast('该网盘协议底座与物理隔离目录已预留，当前版本开放夸克网盘完整链路', 'info');
-      }
+      state.drive.aliyunDriveType = btn.dataset.driveType;
+      loadDriveDir('0', [{ fid: '0', name: state.drive.aliyunDriveType === 'backup' ? '备份盘根目录' : '资源库根目录' }]);
     });
     $('drive-breadcrumbs').addEventListener('click', (e) => {
       const btn = e.target.closest('[data-drive-crumb]');
@@ -1088,8 +1413,12 @@
       const chosen = state.drive.items.filter((it) => state.drive.selected.has(it.fid));
       if (!chosen.length) return;
       try {
-        const res = await api('POST', '/api/v1/drive/download', { kind: state.drive.kind, entries: chosen });
-        toast(`已加入 ${res.count || 0} 个网盘下载任务`, 'ok');
+        const res = await api('POST', '/api/v1/drive/download', {
+          kind: state.drive.kind,
+          drive_type: state.drive.kind === 'aliyun' ? state.drive.aliyunDriveType : '',
+          entries: chosen,
+        });
+        toast(`已加入 ${res.count || 0} 个${panName(state.drive.kind)}下载任务`, 'ok');
         switchView('tasks');
       } catch (err) { toast('下载入队失败：' + err.message, 'err'); }
     });
@@ -1182,7 +1511,7 @@
       $('btn-clear-dl-history').classList.toggle('hidden', tab !== 'downloads');
     });
     $('btn-probe-favorites').addEventListener('click', async () => {
-      toast('正在批量检测收藏分享有效性…');
+      toast('正在批量检测四网盘收藏有效性…');
       try {
         await api('POST', '/api/v1/favorites/probe');
         await refreshLibrary();
@@ -1199,7 +1528,7 @@
       if (!entry) return;
       const act = btn.dataset.favAct;
       if (act === 'open') {
-        const u = entry.url || `https://pan.quark.cn/s/${entry.share_id}`;
+        const u = entry.url || buildShareURL(entry.pan_kind, entry.share_id);
         $('share-url-input').value = u;
         $('share-pwd-input').value = entry.passcode || '';
         switchView('download');
@@ -1224,7 +1553,7 @@
       if (!h) return;
       const act = btn.dataset.shAct;
       if (act === 'open') {
-        const u = `https://pan.quark.cn/s/${h.pwd_id}`;
+        const u = buildShareURL(h.pan_kind, h.pwd_id);
         $('share-url-input').value = u;
         $('share-pwd-input').value = h.passcode || '';
         switchView('download');
@@ -1248,72 +1577,194 @@
       }
     });
 
-    // 账号页按钮
-    $('btn-open-qr-login').addEventListener('click', startQRLogin);
-    $('btn-qr-refresh').addEventListener('click', startQRLogin);
-    $('btn-open-cookie-login').addEventListener('click', () => {
-      $('cookie-input').value = '';
-      $('cookie-remark').value = '';
-      openModal('modal-cookie');
+    // 账号页：四网盘 Tab 切换、总览卡跳转与各登录入口
+    $('account-pan-tabs').addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-acc-pan]');
+      if (btn) selectAccountTab(btn.dataset.accPan);
     });
+    $('pan-overview-grid').addEventListener('click', (e) => {
+      const card = e.target.closest('[data-jump-pan]');
+      if (card) selectAccountTab(card.dataset.jumpPan);
+    });
+
+    $('btn-open-qr-login').addEventListener('click', () => startQRLogin(state.accountTab));
+    $('btn-qr-refresh').addEventListener('click', () => startQRLogin(state.qr.kind));
+    $('btn-open-cookie-login').addEventListener('click', () => openManualCredentialModal(state.accountTab));
+    $('btn-copy-snippet').addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText($('modal-cookie-snippet').textContent || '');
+        toast('控制台命令已复制，在目标网盘页面按 F12 粘贴执行即可', 'ok');
+      } catch (_) { toast('复制失败，请手动复制', 'warn'); }
+    });
+
     $('btn-submit-cookie').addEventListener('click', async () => {
+      const kind = state.accountTab;
       const raw = $('cookie-input').value.trim();
       const remark = $('cookie-remark').value.trim();
-      if (!raw) { toast('请先粘贴 Cookie 内容', 'warn'); return; }
+      if (!raw) { toast('请先粘贴登录凭据', 'warn'); return; }
       try {
-        const res = await api('POST', '/api/v1/accounts/cookie', { kind: 'quark', cookie: raw, remark });
-        toast(`账号「${res.account?.nick || res.account?.key}」已加密保存`, 'ok');
+        const res = await api('POST', '/api/v1/accounts/cookie', { kind, cookie: raw, credential: raw, remark });
+        let msg = `${panName(kind)}账号「${res.account?.nick || res.account?.key}」已加密保存`;
+        if (res.short_lived) msg += '（短期 access_token，建议扫码获取长效刷新令牌）';
+        toast(msg, 'ok');
         closeModal('modal-cookie');
-        await refreshAccounts();
-        loadDriveDir('0', [{ fid: '0', name: '全部文件' }]);
+        await refreshAccounts(kind);
+        if (state.drive.kind === kind) loadDriveDir('0', [{ fid: '0', name: '全部文件' }]);
       } catch (err) { toast('导入失败：' + err.message, 'err'); }
     });
-    $('btn-validate-primary').addEventListener('click', async () => {
+
+    // 迅雷短信登录
+    $('btn-open-xl-sms').addEventListener('click', () => {
+      resetXunleiSMSModal();
+      openModal('modal-xunlei-sms');
+    });
+    $('btn-xl-sms-fallback-token').addEventListener('click', () => {
+      closeModal('modal-xunlei-sms');
+      openManualCredentialModal('xunlei');
+    });
+    $('btn-xl-sms-send').addEventListener('click', async () => {
+      const mobile = $('xl-sms-mobile').value.trim();
+      if (!mobile) { toast('请输入 11 位手机号', 'warn'); return; }
+      $('xl-sms-verify-alert').classList.add('hidden');
       try {
-        const res = await api('POST', '/api/v1/accounts/validate', { kind: 'quark' });
-        toast(res.ok ? `登录态有效：${res.nick || ''}` : `登录态失效：${res.error || ''}`, res.ok ? 'ok' : 'err');
-        refreshAccounts();
+        const res = await api('POST', '/api/v1/accounts/xunlei/sms/send', { mobile });
+        state.xlSMS.sessionId = res.session_id;
+        startSMSCountdown(60);
+        toast('短信验证码已发送，请查收手机短信', 'ok');
+      } catch (err) {
+        if (err.data && err.data.verification_required) {
+          $('xl-sms-verify-msg').textContent = err.message;
+          $('xl-sms-verify-alert').classList.remove('hidden');
+        } else {
+          toast('发送失败：' + err.message, 'err');
+        }
+      }
+    });
+    $('btn-xl-sms-verify').addEventListener('click', async () => {
+      const code = $('xl-sms-code').value.trim();
+      const remark = $('xl-sms-remark').value.trim();
+      if (!state.xlSMS.sessionId) { toast('请先发送短信验证码', 'warn'); return; }
+      if (!code) { toast('请输入短信验证码', 'warn'); return; }
+      $('xl-sms-verify-alert').classList.add('hidden');
+      try {
+        const res = await api('POST', '/api/v1/accounts/xunlei/sms/verify', {
+          session_id: state.xlSMS.sessionId,
+          code,
+          remark,
+        });
+        state.xlSMS.sessionId = '';
+        toast(`迅雷云盘登录成功：${res.account?.nick || res.account?.key}`, 'ok');
+        closeModal('modal-xunlei-sms');
+        await refreshAccounts('xunlei');
+        if (state.drive.kind === 'xunlei') loadDriveDir('0', [{ fid: '0', name: '全部文件' }]);
+      } catch (err) {
+        if (err.data && err.data.verification_required) {
+          $('xl-sms-verify-msg').textContent = err.message;
+          $('xl-sms-verify-alert').classList.remove('hidden');
+        } else {
+          toast('验证失败：' + err.message, 'err');
+        }
+      }
+    });
+
+    // 迅雷账号密码登录
+    $('btn-open-xl-pwd').addEventListener('click', () => {
+      $('xl-pwd-verify-alert').classList.add('hidden');
+      $('xl-pwd-pass').value = '';
+      $('xl-pwd-remark').value = '';
+      openModal('modal-xunlei-pwd');
+    });
+    $('btn-xl-pwd-fallback-token').addEventListener('click', () => {
+      closeModal('modal-xunlei-pwd');
+      openManualCredentialModal('xunlei');
+    });
+    $('btn-xl-pwd-submit').addEventListener('click', async () => {
+      const username = $('xl-pwd-user').value.trim();
+      const password = $('xl-pwd-pass').value;
+      const remark = $('xl-pwd-remark').value.trim();
+      if (!username || !password) { toast('请输入迅雷账号和密码', 'warn'); return; }
+      $('xl-pwd-verify-alert').classList.add('hidden');
+      try {
+        const res = await api('POST', '/api/v1/accounts/xunlei/password', { username, password, remark });
+        $('xl-pwd-pass').value = '';
+        toast(`迅雷云盘登录成功：${res.account?.nick || res.account?.key}`, 'ok');
+        closeModal('modal-xunlei-pwd');
+        await refreshAccounts('xunlei');
+        if (state.drive.kind === 'xunlei') loadDriveDir('0', [{ fid: '0', name: '全部文件' }]);
+      } catch (err) {
+        if (err.data && err.data.verification_required) {
+          $('xl-pwd-verify-msg').textContent = err.message;
+          $('xl-pwd-verify-alert').classList.remove('hidden');
+        } else {
+          toast('登录失败：' + err.message, 'err');
+        }
+      }
+    });
+
+    $('btn-validate-primary').addEventListener('click', async () => {
+      const kind = state.accountTab;
+      try {
+        const res = await api('POST', '/api/v1/accounts/validate', { kind });
+        toast(res.ok ? `${panName(kind)}登录态有效：${res.nick || ''}` : `${panName(kind)}登录态失效：${res.error || ''}`, res.ok ? 'ok' : 'err');
+        refreshAccounts(kind);
       } catch (err) { toast(err.message, 'err'); }
     });
-    $('quark-account-list').addEventListener('click', async (e) => {
+
+    $('active-pan-account-list').addEventListener('click', async (e) => {
       const btn = e.target.closest('[data-acc-act]');
       if (!btn) return;
       const act = btn.dataset.accAct;
+      const kind = btn.dataset.kind || state.accountTab;
       const key = btn.dataset.key;
       try {
         if (act === 'switch') {
-          await api('POST', '/api/v1/accounts/switch', { kind: 'quark', key });
-          toast('已切换主账号', 'ok');
-          await refreshAccounts();
-          loadDriveDir('0', [{ fid: '0', name: '全部文件' }]);
+          await api('POST', '/api/v1/accounts/switch', { kind, key });
+          toast(`已切换${panName(kind)}主账号`, 'ok');
+          await refreshAccounts(kind);
+          if (state.drive.kind === kind) loadDriveDir('0', [{ fid: '0', name: '全部文件' }]);
         } else if (act === 'remark') {
           const r = window.prompt('输入账号备注（留空恢复昵称）：', btn.dataset.remark || '');
           if (r !== null) {
-            await api('PATCH', '/api/v1/accounts/remark', { kind: 'quark', key, remark: r.trim() });
-            refreshAccounts();
+            await api('PATCH', '/api/v1/accounts/remark', { kind, key, remark: r.trim() });
+            refreshAccounts(kind);
           }
         } else if (act === 'export') {
-          const res = await api('POST', '/api/v1/accounts/export', { kind: 'quark', key });
-          await navigator.clipboard.writeText(res.cookie || '');
-          toast('Cookie 已复制到剪贴板', 'ok');
+          const res = await api('POST', '/api/v1/accounts/export', { kind, key });
+          await navigator.clipboard.writeText(res.credential || res.cookie || '');
+          toast(`${panName(kind)}凭据已复制到剪贴板`, 'ok');
         } else if (act === 'delete') {
-          if (window.confirm(`确定删除账号 ${key} 吗？`)) {
-            await api('DELETE', `/api/v1/accounts?kind=quark&key=${encodeURIComponent(key)}`);
+          if (window.confirm(`确定删除${panName(kind)}账号 ${key} 吗？`)) {
+            await api('DELETE', `/api/v1/accounts?kind=${encodeURIComponent(kind)}&key=${encodeURIComponent(key)}`);
             toast('账号已删除', 'warn');
-            refreshAccounts();
+            refreshAccounts(kind);
           }
         }
       } catch (err) { toast(err.message, 'err'); }
     });
 
-    // 设置与日志
+    // 设置与日志（四网盘独立并发滑块）
     $('tier-picker').addEventListener('click', (e) => {
       const btn = e.target.closest('.tier-btn');
-      if (btn) setTierUI(Number(btn.dataset.tier), $('set-threads-quark').value);
+      if (btn) {
+        setTierUI(
+          Number(btn.dataset.tier),
+          $('set-threads-quark').value,
+          $('set-threads-uc').value,
+          $('set-threads-aliyun').value,
+          $('set-threads-xunlei').value
+        );
+      }
     });
-    $('set-threads-quark').addEventListener('input', (e) => {
-      $('set-threads-label').textContent = e.target.value;
-    });
+    for (const [sliderId, labelId] of [
+      ['set-threads-quark', 'set-threads-quark-label'],
+      ['set-threads-uc', 'set-threads-uc-label'],
+      ['set-threads-aliyun', 'set-threads-aliyun-label'],
+      ['set-threads-xunlei', 'set-threads-xunlei-label'],
+    ]) {
+      $(sliderId).addEventListener('input', (e) => {
+        $(labelId).textContent = e.target.value;
+      });
+    }
     $('btn-settings-open-dir').addEventListener('click', () => {
       api('POST', '/api/v1/system/open-outdir').catch((e) => toast(e.message, 'err'));
     });
@@ -1326,6 +1777,9 @@
         speed_tier: activeTierBtn ? Number(activeTierBtn.dataset.tier) : 0,
         threads: Number($('set-threads-quark').value) || 256,
         threads_quark: Number($('set-threads-quark').value) || 256,
+        threads_uc: Number($('set-threads-uc').value) || 256,
+        threads_aliyun: Number($('set-threads-aliyun').value) || 64,
+        threads_xunlei: Number($('set-threads-xunlei').value) || 16,
         auto_clean: $('set-autoclean').checked,
         strict_verify: $('set-strictverify').checked,
         use_system_proxy: $('set-proxy').checked,

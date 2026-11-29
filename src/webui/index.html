@@ -42,7 +42,7 @@
         <button class="nav-item" data-view="accounts">
           <span class="nav-icon">👤</span>
           <span class="nav-label">账号管理</span>
-          <span class="nav-dot" id="nav-account-dot" title="登录状态"></span>
+          <span class="nav-dot" id="nav-account-dot" title="四网盘登录状态"></span>
         </button>
         <button class="nav-item" data-view="settings">
           <span class="nav-icon">⚙</span>
@@ -54,8 +54,14 @@
         <div class="account-mini" id="sidebar-account" data-view-jump="accounts">
           <div class="avatar-circle" id="sidebar-avatar">?</div>
           <div class="account-mini-info">
-            <div class="account-mini-name" id="sidebar-account-name">未登录夸克</div>
-            <div class="account-mini-sub" id="sidebar-account-space">点击扫码或导入 Cookie</div>
+            <div class="account-mini-name" id="sidebar-account-name">未登录网盘</div>
+            <div class="account-mini-sub" id="sidebar-account-space">点击管理四网盘账号</div>
+            <div class="sidebar-pan-dots" id="sidebar-pan-dots">
+              <span class="mini-pan-dot" data-mini-pan="quark" title="夸克网盘：未登录">夸</span>
+              <span class="mini-pan-dot" data-mini-pan="uc" title="UC网盘：未登录">UC</span>
+              <span class="mini-pan-dot" data-mini-pan="aliyun" title="阿里云盘：未登录">阿</span>
+              <span class="mini-pan-dot" data-mini-pan="xunlei" title="迅雷云盘：未登录">迅</span>
+            </div>
           </div>
         </div>
         <div class="theme-switch" id="theme-switch" role="group" aria-label="主题切换">
@@ -85,14 +91,14 @@
           <div class="card share-input-card" id="share-dropzone">
             <div class="share-input-row">
               <input id="share-url-input" type="text" class="input flex-1"
-                     placeholder="粘贴夸克分享链接或整段带提取码文案（也支持拖拽或 Cmd+V 粘贴二维码截图）…">
+                     placeholder="粘贴夸克 / UC / 阿里云盘 / 迅雷云盘分享链接或带提取码文案（支持拖拽或 Cmd+V 粘贴二维码截图）…">
               <input id="share-pwd-input" type="text" class="input pwd-input" placeholder="提取码(可选)">
               <button class="btn btn-primary" id="btn-parse-share">解析链接</button>
               <button class="btn btn-ghost" id="btn-qr-file" title="从本地图片识别分享二维码">识图二维码</button>
               <input id="qr-image-input" type="file" accept="image/*" class="hidden">
             </div>
             <div class="share-hint-row">
-              <span class="muted">支持夸克分享链接与带口令文案自动提取；支持拖入或 <code>Cmd+V</code> 粘贴二维码图片</span>
+              <span class="muted">支持夸克 / UC / 阿里云盘 / 迅雷云盘链接与口令文案自动识别；支持拖入或 <code>Cmd+V</code> 粘贴二维码图片</span>
               <span class="muted" id="share-status-hint"></span>
             </div>
           </div>
@@ -120,7 +126,7 @@
                   </tr>
                 </thead>
                 <tbody id="share-file-tbody">
-                  <tr><td colspan="4" class="empty-cell">暂无分享内容，在上方粘贴链接开始解析</td></tr>
+                  <tr><td colspan="4" class="empty-cell">暂无分享内容，在上方粘贴四家任一网盘链接开始解析</td></tr>
                 </tbody>
               </table>
             </div>
@@ -129,7 +135,7 @@
               <div class="action-summary" id="share-selected-summary">未选择文件（按住 Shift 点击可连选）</div>
               <div class="action-buttons">
                 <button class="btn btn-primary" id="btn-share-dl-auto" disabled>智能下载</button>
-                <button class="btn btn-secondary" id="btn-share-dl-free" disabled title="≤10MB 小文件免转存直接取链">免转存直下</button>
+                <button class="btn btn-secondary" id="btn-share-dl-free" disabled title="优先免转存直接取链">免转存直下</button>
                 <button class="btn btn-secondary" id="btn-share-dl-save" disabled title="先转存到 /GeZi 取满速直链，下完自动清理">转存下载</button>
                 <button class="btn btn-ghost" id="btn-share-export" disabled>导出直链</button>
               </div>
@@ -140,10 +146,18 @@
         <!-- 1B. 我的网盘子面板 -->
         <div class="subpanel" id="subpanel-drive">
           <div class="pan-bar" id="drive-pan-bar">
-            <button class="pan-chip active" data-pan="quark">夸克网盘</button>
-            <button class="pan-chip disabled-pan" data-pan="uc">UC网盘 <span class="chip-tag">底座已预留</span></button>
-            <button class="pan-chip disabled-pan" data-pan="aliyun">阿里云盘 <span class="chip-tag">底座已预留</span></button>
-            <button class="pan-chip disabled-pan" data-pan="xunlei">迅雷云盘 <span class="chip-tag">底座已预留</span></button>
+            <button class="pan-chip active" data-pan="quark">
+              <span class="chip-dot" data-chip-dot="quark"></span>夸克网盘
+            </button>
+            <button class="pan-chip" data-pan="uc">
+              <span class="chip-dot" data-chip-dot="uc"></span>UC网盘
+            </button>
+            <button class="pan-chip" data-pan="aliyun">
+              <span class="chip-dot" data-chip-dot="aliyun"></span>阿里云盘
+            </button>
+            <button class="pan-chip" data-pan="xunlei">
+              <span class="chip-dot" data-chip-dot="xunlei"></span>迅雷云盘
+            </button>
             <div class="space-inline" id="drive-space-box">
               <span class="muted" id="drive-space-text">容量未知</span>
               <div class="space-bar"><div class="space-bar-fill" id="drive-space-fill" style="width:0%"></div></div>
@@ -156,6 +170,10 @@
                 <button class="crumb active" data-fid="0">全部文件</button>
               </div>
               <div class="toolbar-right">
+                <div class="segmented segmented-sm hidden" id="aliyun-drive-switch" role="group" aria-label="阿里云盘空间切换">
+                  <button class="seg-btn active" data-drive-type="resource">资源库</button>
+                  <button class="seg-btn" data-drive-type="backup">备份盘</button>
+                </div>
                 <input id="drive-search" type="search" class="input input-sm" placeholder="筛选当前目录…">
                 <button class="btn btn-sm btn-ghost" id="btn-drive-refresh">刷新目录</button>
               </div>
@@ -172,7 +190,7 @@
                   </tr>
                 </thead>
                 <tbody id="drive-file-tbody">
-                  <tr><td colspan="4" class="empty-cell">请先在「账号管理」登录夸克账号后浏览我的网盘</td></tr>
+                  <tr><td colspan="4" class="empty-cell">请先在「账号管理」登录对应网盘账号后浏览我的网盘</td></tr>
                 </tbody>
               </table>
             </div>
@@ -243,13 +261,32 @@
         </div>
       </section>
 
-      <!-- 4. 账号管理页 -->
+      <!-- 4. 账号管理页（四网盘统一管理） -->
       <section class="view" id="view-accounts">
         <header class="view-header">
-          <h2 class="view-title">账号管理</h2>
-          <div class="header-actions">
-            <button class="btn btn-primary" id="btn-open-qr-login">夸克 App 扫码登录</button>
-            <button class="btn btn-secondary" id="btn-open-cookie-login">粘贴 Cookie 登录</button>
+          <div class="pan-bar" id="account-pan-tabs">
+            <button class="pan-chip active" data-acc-pan="quark">
+              <span class="chip-dot" data-acc-dot="quark"></span>夸克网盘
+              <span class="chip-tag" data-acc-count="quark">0</span>
+            </button>
+            <button class="pan-chip" data-acc-pan="uc">
+              <span class="chip-dot" data-acc-dot="uc"></span>UC网盘
+              <span class="chip-tag" data-acc-count="uc">0</span>
+            </button>
+            <button class="pan-chip" data-acc-pan="aliyun">
+              <span class="chip-dot" data-acc-dot="aliyun"></span>阿里云盘
+              <span class="chip-tag" data-acc-count="aliyun">0</span>
+            </button>
+            <button class="pan-chip" data-acc-pan="xunlei">
+              <span class="chip-dot" data-acc-dot="xunlei"></span>迅雷云盘
+              <span class="chip-tag" data-acc-count="xunlei">0</span>
+            </button>
+          </div>
+          <div class="header-actions" id="account-header-actions">
+            <button class="btn btn-primary" id="btn-open-qr-login">App 扫码登录</button>
+            <button class="btn btn-primary hidden" id="btn-open-xl-sms">手机号短信登录</button>
+            <button class="btn btn-secondary hidden" id="btn-open-xl-pwd">账号密码登录</button>
+            <button class="btn btn-secondary" id="btn-open-cookie-login">粘贴凭据登录</button>
             <button class="btn btn-ghost" id="btn-validate-primary">校验当前账号</button>
           </div>
         </header>
@@ -257,24 +294,24 @@
         <div class="card account-section">
           <div class="section-head">
             <div>
-              <h3>夸克网盘账号</h3>
-              <p class="muted">独立加密目录 <code>accounts/quark/</code>（AES-256-GCM · 0600），支持多账号无感切换与 __puus 自动续期</p>
+              <h3 id="account-panel-title">夸克网盘账号</h3>
+              <p class="muted" id="account-panel-desc">独立加密目录 <code>accounts/quark/</code>（AES-256-GCM · 0600），支持多账号切换与令牌自动续期</p>
             </div>
-            <div class="account-space-badge" id="account-space-badge">未检测空间</div>
+            <div class="account-space-badge" id="account-space-badge">未登录</div>
           </div>
-          <div class="account-grid" id="quark-account-list">
-            <div class="empty-cell">暂无已保存夸克账号，点击右上角「夸克 App 扫码登录」或「粘贴 Cookie 登录」</div>
+          <div class="account-grid" id="active-pan-account-list">
+            <div class="empty-cell">暂无已保存账号</div>
           </div>
         </div>
 
         <div class="card account-section">
           <div class="section-head">
             <div>
-              <h3>其他网盘扩展位</h3>
-              <p class="muted">物理隔离目录与独立连接预算已在核心层预留，后续按需接入协议适配器</p>
+              <h3>四网盘状态总览</h3>
+              <p class="muted">各网盘凭据按独立物理目录加密隔离存储，切换某一家账号互不影响其他三家</p>
             </div>
           </div>
-          <div class="pan-reserved-grid" id="reserved-pan-grid"></div>
+          <div class="pan-reserved-grid" id="pan-overview-grid"></div>
         </div>
       </section>
 
@@ -318,9 +355,23 @@
               </div>
             </div>
 
-            <div class="form-row">
-              <label for="set-threads-quark">夸克单任务并发连接数：<strong id="set-threads-label">256</strong></label>
-              <input id="set-threads-quark" type="range" min="16" max="512" step="16" class="range-slider">
+            <div class="pan-slider-group">
+              <div class="form-row">
+                <label for="set-threads-quark">夸克单任务并发连接数：<strong id="set-threads-quark-label">256</strong></label>
+                <input id="set-threads-quark" type="range" min="16" max="512" step="16" class="range-slider">
+              </div>
+              <div class="form-row">
+                <label for="set-threads-uc">UC 网盘单任务并发连接数：<strong id="set-threads-uc-label">256</strong></label>
+                <input id="set-threads-uc" type="range" min="16" max="512" step="16" class="range-slider">
+              </div>
+              <div class="form-row">
+                <label for="set-threads-aliyun">阿里云盘单任务并发连接数：<strong id="set-threads-aliyun-label">64</strong></label>
+                <input id="set-threads-aliyun" type="range" min="4" max="64" step="4" class="range-slider">
+              </div>
+              <div class="form-row">
+                <label for="set-threads-xunlei">迅雷云盘单任务并发连接数：<strong id="set-threads-xunlei-label">16</strong> <span class="muted">（防单 IP 503 建议 ≤16）</span></label>
+                <input id="set-threads-xunlei" type="range" min="2" max="16" step="2" class="range-slider">
+              </div>
             </div>
 
             <div class="switch-row">
@@ -365,41 +416,110 @@
     </main>
   </div>
 
-  <!-- 模态框：夸克扫码登录 -->
+  <!-- 模态框：夸克 / 阿里云盘 扫码登录 -->
   <div class="modal-backdrop hidden" id="modal-qr">
     <div class="modal modal-sm">
       <div class="modal-header">
-        <h3>夸克 App 扫码登录</h3>
+        <h3 id="modal-qr-title">App 扫码登录</h3>
         <button class="modal-close" data-close-modal="modal-qr">✕</button>
       </div>
       <div class="modal-body qr-modal-body">
         <div class="qr-stage-box" id="qr-svg-box">正在申请登录二维码…</div>
-        <div class="qr-status-pill" id="qr-status-text">请使用手机夸克 App 扫一扫</div>
+        <div class="qr-status-pill" id="qr-status-text">请使用手机 App 扫一扫</div>
         <button class="btn btn-ghost btn-sm" id="btn-qr-refresh">刷新二维码</button>
       </div>
     </div>
   </div>
 
-  <!-- 模态框：粘贴 Cookie 登录 -->
+  <!-- 模态框：统一手动凭据导入（四网盘自适应指引） -->
   <div class="modal-backdrop hidden" id="modal-cookie">
     <div class="modal">
       <div class="modal-header">
-        <h3>粘贴夸克 Cookie 登录</h3>
+        <h3 id="modal-cookie-title">粘贴凭据登录</h3>
         <button class="modal-close" data-close-modal="modal-cookie">✕</button>
       </div>
       <div class="modal-body">
-        <p class="muted tip-text">
-          在浏览器打开 <code>pan.quark.cn</code> 登录，按 <code>F12</code> → Network → 任选请求复制请求头里的 <code>Cookie</code>（需包含 <code>__puus</code> 或 <code>__pus</code>），也直接兼容 Cookie-Editor 导出的 JSON 数组。
-        </p>
-        <textarea id="cookie-input" class="textarea" rows="5" placeholder="粘贴原始 Cookie 字符串或 Cookie-Editor JSON…"></textarea>
+        <p class="muted tip-text" id="modal-cookie-guide"></p>
+        <div class="snippet-box hidden" id="modal-cookie-snippet-box">
+          <code class="snippet-code" id="modal-cookie-snippet"></code>
+          <button type="button" class="btn btn-sm btn-ghost" id="btn-copy-snippet">复制控制台命令</button>
+        </div>
+        <textarea id="cookie-input" class="textarea mono" rows="5" placeholder="粘贴对应网盘的 Cookie / Token / JSON…"></textarea>
         <div class="form-row mt-8">
           <label for="cookie-remark">备注名（可选）</label>
-          <input id="cookie-remark" type="text" class="input" placeholder="如：主力 SVIP 账号">
+          <input id="cookie-remark" type="text" class="input" placeholder="如：主力会员账号">
         </div>
       </div>
       <div class="modal-footer">
         <button class="btn btn-ghost" data-close-modal="modal-cookie">取消</button>
         <button class="btn btn-primary" id="btn-submit-cookie">校验并保存</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 模态框：迅雷手机号短信两步登录 -->
+  <div class="modal-backdrop hidden" id="modal-xunlei-sms">
+    <div class="modal modal-sm">
+      <div class="modal-header">
+        <h3>迅雷云盘 · 手机号短信登录</h3>
+        <button class="modal-close" data-close-modal="modal-xunlei-sms">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="alert-box hidden" id="xl-sms-verify-alert">
+          <div id="xl-sms-verify-msg"></div>
+          <button type="button" class="btn btn-sm btn-secondary mt-8" id="btn-xl-sms-fallback-token">改用粘贴网页 Token 登录</button>
+        </div>
+        <div class="form-row">
+          <label for="xl-sms-mobile">中国大陆手机号 (11 位)</label>
+          <div class="inline-field">
+            <input id="xl-sms-mobile" type="tel" class="input flex-1" placeholder="请输入 11 位手机号">
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-xl-sms-send">发送验证码</button>
+          </div>
+        </div>
+        <div class="form-row mt-8">
+          <label for="xl-sms-code">短信验证码</label>
+          <input id="xl-sms-code" type="text" class="input" placeholder="输入 4~8 位短信验证码">
+        </div>
+        <div class="form-row mt-8">
+          <label for="xl-sms-remark">备注名（可选）</label>
+          <input id="xl-sms-remark" type="text" class="input" placeholder="如：主力迅雷账号">
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-ghost" data-close-modal="modal-xunlei-sms">取消</button>
+        <button class="btn btn-primary" id="btn-xl-sms-verify">验证并登录</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 模态框：迅雷账号密码登录 -->
+  <div class="modal-backdrop hidden" id="modal-xunlei-pwd">
+    <div class="modal modal-sm">
+      <div class="modal-header">
+        <h3>迅雷云盘 · 账号密码登录</h3>
+        <button class="modal-close" data-close-modal="modal-xunlei-pwd">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="alert-box hidden" id="xl-pwd-verify-alert">
+          <div id="xl-pwd-verify-msg"></div>
+          <button type="button" class="btn btn-sm btn-secondary mt-8" id="btn-xl-pwd-fallback-token">改用粘贴网页 Token 登录</button>
+        </div>
+        <div class="form-row">
+          <label for="xl-pwd-user">迅雷账号 / 手机号 / 邮箱</label>
+          <input id="xl-pwd-user" type="text" class="input" placeholder="请输入迅雷账号">
+        </div>
+        <div class="form-row mt-8">
+          <label for="xl-pwd-pass">密码</label>
+          <input id="xl-pwd-pass" type="password" class="input" placeholder="请输入密码（不落明文、不写日志）">
+        </div>
+        <div class="form-row mt-8">
+          <label for="xl-pwd-remark">备注名（可选）</label>
+          <input id="xl-pwd-remark" type="text" class="input" placeholder="如：主力迅雷账号">
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-ghost" data-close-modal="modal-xunlei-pwd">取消</button>
+        <button class="btn btn-primary" id="btn-xl-pwd-submit">登录</button>
       </div>
     </div>
   </div>

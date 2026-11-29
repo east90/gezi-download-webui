@@ -164,11 +164,11 @@ func CredentialHint(kind PanKind) string {
 	case PanQuark:
 		return "支持夸克 App 扫码登录，或粘贴含 __puus / __pus 的 Cookie"
 	case PanUC:
-		return "粘贴含 __puus 的 UC 网盘 Cookie"
+		return "粘贴含 __pus 与 __puus 的 UC 网盘 Cookie"
 	case PanAliyun:
-		return "粘贴阿里云盘 refresh_token 或 access_token"
+		return "支持阿里云盘 App 扫码登录，或粘贴 refresh_token / access_token / localStorage JSON"
 	case PanXunlei:
-		return "手机号短信登录，或粘贴 pan_token"
+		return "支持手机号短信登录、账号密码登录，或粘贴 pan_token / xlrec: 凭据"
 	default:
 		return ""
 	}

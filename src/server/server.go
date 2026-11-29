@@ -26,11 +26,14 @@ func NewHTTPServer(app *AppService) *HTTPServer {
 	mux.HandleFunc("GET /api/v1/bootstrap", s.handleBootstrap)
 	mux.HandleFunc("GET /api/v1/events", s.handleEvents)
 
-	// 账号与扫码登录
+	// 账号、四网盘扫码登录与迅雷原生账号登录
 	mux.HandleFunc("GET /api/v1/accounts", s.handleAccountsList)
 	mux.HandleFunc("POST /api/v1/accounts/qr/start", s.handleQRStart)
 	mux.HandleFunc("GET /api/v1/accounts/qr/poll", s.handleQRPoll)
 	mux.HandleFunc("POST /api/v1/accounts/cookie", s.handleAccountImportCookie)
+	mux.HandleFunc("POST /api/v1/accounts/xunlei/sms/send", s.handleXunleiSMSSend)
+	mux.HandleFunc("POST /api/v1/accounts/xunlei/sms/verify", s.handleXunleiSMSVerify)
+	mux.HandleFunc("POST /api/v1/accounts/xunlei/password", s.handleXunleiPasswordLogin)
 	mux.HandleFunc("POST /api/v1/accounts/switch", s.handleAccountSwitch)
 	mux.HandleFunc("POST /api/v1/accounts/validate", s.handleAccountValidate)
 	mux.HandleFunc("PATCH /api/v1/accounts/remark", s.handleAccountRemark)

@@ -1199,8 +1199,29 @@ func (c *Client) ListOwnDirInDrive(ctx context.Context, driveID, parentID string
 	return result, nil
 }
 
-// ExpandOwnTree 递归展开自己网盘中选中的文件/文件夹。
+// ExpandOwnTree 递归展开自己网盘中选中的文件/文件夹（默认资源盘优先）。
 func (c *Client) ExpandOwnTree(ctx context.Context, entries []provider.FileEntry) ([]ExpandedFile, error) {
+	if c.OwnDriveID() == "" {
+		if _, _, err := c.Validate(ctx); err != nil {
+			return nil, err
+		}
+	}
+	driveID, err := c.requireOwnDriveID()
+	if err != nil {
+		return nil, err
+	}
+	return c.ExpandOwnTreeInDrive(ctx, driveID, entries)
+}
+
+// ExpandOwnTreeInDrive 递归展开指定盘 ID（资源盘或备份盘）中选中的文件/文件夹。
+func (c *Client) ExpandOwnTreeInDrive(ctx context.Context, driveID string, entries []provider.FileEntry) ([]ExpandedFile, error) {
+	if strings.TrimSpace(driveID) == "" {
+		var err error
+		driveID, err = c.requireOwnDriveID()
+		if err != nil {
+			return nil, err
+		}
+	}
 	var out []ExpandedFile
 	visited := make(map[string]struct{})
 	var walk func(items []provider.FileEntry, prefix string) error
@@ -1222,7 +1243,7 @@ func (c *Client) ExpandOwnTree(ctx context.Context, entries []provider.FileEntry
 				continue
 			}
 			visited[it.FID] = struct{}{}
-			children, err := c.ListOwnDir(ctx, it.FID)
+			children, err := c.ListOwnDirInDrive(ctx, driveID, it.FID)
 			if err != nil {
 				return fmt.Errorf("展开阿里网盘目录 %q 失败: %w", it.Name, err)
 			}
@@ -1238,7 +1259,7 @@ func (c *Client) ExpandOwnTree(ctx context.Context, entries []provider.FileEntry
 	return out, nil
 }
 
-// GetOwnDownloadLinks 取自己网盘内文件的 OSS 直链（expire_sec=14400）。
+// GetOwnDownloadLinks 取自己网盘内文件的 OSS 直链（expire_sec=14400，默认资源盘优先）。
 func (c *Client) GetOwnDownloadLinks(ctx context.Context, files []provider.FileEntry) ([]provider.DownloadLink, error) {
 	if len(files) == 0 {
 		return nil, nil
@@ -1254,6 +1275,30 @@ func (c *Client) GetOwnDownloadLinks(ctx context.Context, files []provider.FileE
 	driveID, err := c.requireOwnDriveID()
 	if err != nil {
 		return nil, err
+	}
+	return c.GetOwnDownloadLinksInDrive(ctx, driveID, files)
+}
+
+// GetOwnDownloadLinksInDrive 取指定盘 ID（资源盘或备份盘）内文件的 OSS 直链（expire_sec=14400）。
+func (c *Client) GetOwnDownloadLinksInDrive(ctx context.Context, driveID string, files []provider.FileEntry) ([]provider.DownloadLink, error) {
+	if len(files) == 0 {
+		return nil, nil
+	}
+	if err := c.EnsureAccessToken(ctx); err != nil {
+		return nil, err
+	}
+	driveID = strings.TrimSpace(driveID)
+	if driveID == "" {
+		if c.OwnDriveID() == "" {
+			if _, _, err := c.Validate(ctx); err != nil {
+				return nil, err
+			}
+		}
+		var err error
+		driveID, err = c.requireOwnDriveID()
+		if err != nil {
+			return nil, err
+		}
 	}
 	// 尽力附带设备签名（若尚未建会话则尝试建立）
 	_ = c.EnsureDeviceSession(ctx)
