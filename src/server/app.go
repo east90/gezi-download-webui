@@ -145,8 +145,9 @@ type AppService struct {
 	clipSeq          int64
 	latestClip       *ClipboardShareResult
 
-	stopOnce   sync.Once
-	stopCh     chan struct{}
+	beginStopOnce sync.Once
+	stopOnce      sync.Once
+	stopCh        chan struct{}
 	unsubTasks func()
 	unsubLogs  func()
 	bgWG       sync.WaitGroup
@@ -312,10 +313,18 @@ func (a *AppService) Settings() *appstore.SettingsStore { return a.settings }
 // Logs 返回脱敏日志库。
 func (a *AppService) Logs() *logstore.Store { return a.logs }
 
+// BeginShutdown 幂等关闭 stopCh，令所有在途 SSE 长连接在毫秒级内立即返回，
+// 避免 http.Server.Shutdown 死等活跃 SSE Handler 直到超时。
+func (a *AppService) BeginShutdown() {
+	a.beginStopOnce.Do(func() {
+		close(a.stopCh)
+	})
+}
+
 // Shutdown 优雅停机：保存下载断点与 tasks.json、停止保活协程、释放防休眠守卫与文件句柄。
 func (a *AppService) Shutdown(ctx context.Context) {
 	a.stopOnce.Do(func() {
-		close(a.stopCh)
+		a.BeginShutdown()
 		if a.scheduler != nil {
 			a.scheduler.Shutdown(ctx)
 		}

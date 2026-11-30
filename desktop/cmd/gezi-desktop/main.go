@@ -91,10 +91,18 @@ func main() {
 	var shutdownOnce sync.Once
 	shutdownAll := func() {
 		shutdownOnce.Do(func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			defer cancel()
-			_ = httpSrv.Shutdown(ctx)
-			app.Shutdown(ctx)
+			// 先主动断开全部 SSE 事件流，使 httpSrv.Shutdown 毫秒级返回不卡超时
+			app.BeginShutdown()
+
+			httpCtx, httpCancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer httpCancel()
+			if err := httpSrv.Shutdown(httpCtx); err != nil {
+				_ = httpSrv.Close()
+			}
+
+			appCtx, appCancel := context.WithTimeout(context.Background(), 8*time.Second)
+			defer appCancel()
+			app.Shutdown(appCtx)
 		})
 	}
 

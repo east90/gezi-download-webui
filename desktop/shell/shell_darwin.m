@@ -523,13 +523,31 @@ static GeZiAppDelegate *gDelegate = nil;
         goDesktopSaveMiniPos((double)f.origin.x, (double)f.origin.y);
     }
 
+    // 主动停止两个 WebView 加载并立刻隐藏全部窗口与状态栏图标，实现 0ms 视觉秒退
+    if (self.mainWebView) {
+        [self.mainWebView stopLoading];
+    }
+    if (self.miniWebView) {
+        [self.miniWebView stopLoading];
+    }
+    if (self.mainWindow) {
+        [self.mainWindow orderOut:nil];
+    }
+    if (self.miniWindow) {
+        [self.miniWindow orderOut:nil];
+    }
     if (self.statusItem) {
         [[NSStatusBar systemStatusBar] removeStatusItem:self.statusItem];
         self.statusItem = nil;
     }
 
-    goDesktopOnQuit();
-    [NSApp terminate:nil];
+    // 后台线程完成 Go 引擎断点刷盘与停机，绝不阻塞 AppKit 主事件循环触发彩虹转圈
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        goDesktopOnQuit();
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [NSApp terminate:nil];
+        });
+    });
 }
 
 #pragma mark - 250px 置顶悬浮迷你小窗（跨桌面可见 + 坐标记忆）

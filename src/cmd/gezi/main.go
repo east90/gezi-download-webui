@@ -108,9 +108,17 @@ func main() {
 		}
 	}
 
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	// 先主动关闭 SSE 长连接，避免 httpSrv.Shutdown 死等在途事件流直到超时
+	app.BeginShutdown()
+
+	httpCtx, httpCancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer httpCancel()
+	if err := httpSrv.Shutdown(httpCtx); err != nil {
+		_ = httpSrv.Close()
+	}
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
-	_ = httpSrv.Shutdown(shutdownCtx)
 	app.Shutdown(shutdownCtx)
 	fmt.Println("GeZi-Web 已安全退出。")
 }

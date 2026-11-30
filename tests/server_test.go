@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1577,3 +1578,123 @@ func (p *pipeResponseWriter) Header() http.Header         { return p.hdr }
 func (p *pipeResponseWriter) WriteHeader(int)             {}
 func (p *pipeResponseWriter) Write(b []byte) (int, error) { return p.pw.Write(b) }
 func (p *pipeResponseWriter) Flush()                      {}
+
+type memPipeListener struct {
+	ch     chan net.Conn
+	closed chan struct{}
+	once   sync.Once
+}
+
+func newMemPipeListener() *memPipeListener {
+	return &memPipeListener{
+		ch:     make(chan net.Conn, 8),
+		closed: make(chan struct{}),
+	}
+}
+
+func (l *memPipeListener) DialContext(ctx context.Context, _, _ string) (net.Conn, error) {
+	c1, c2 := net.Pipe()
+	select {
+	case l.ch <- c2:
+		return c1, nil
+	case <-l.closed:
+		_ = c1.Close()
+		_ = c2.Close()
+		return nil, net.ErrClosed
+	case <-ctx.Done():
+		_ = c1.Close()
+		_ = c2.Close()
+		return nil, ctx.Err()
+	}
+}
+
+func (l *memPipeListener) Accept() (net.Conn, error) {
+	select {
+	case c := <-l.ch:
+		return c, nil
+	case <-l.closed:
+		return nil, net.ErrClosed
+	}
+}
+
+func (l *memPipeListener) Close() error {
+	l.once.Do(func() { close(l.closed) })
+	return nil
+}
+
+func (l *memPipeListener) Addr() net.Addr {
+	return &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 8976}
+}
+
+func TestServerShutdownWithActiveSSEStreamIsInstant(t *testing.T) {
+	dataDir := t.TempDir()
+	app, err := server.NewAppService(server.AppConfig{
+		Version:           "2.4.4",
+		DataDir:           dataDir,
+		DisableSleepGuard: true,
+		DisableKeepAlive:  true,
+		DisableMoov:       true,
+	})
+	if err != nil {
+		t.Fatalf("NewAppService: %v", err)
+	}
+
+	srv := server.NewHTTPServer(app)
+	srv.SetLoopbackOnly(true)
+
+	ln := newMemPipeListener()
+	httpSrv := &http.Server{Handler: srv.Handler()}
+	serveDone := make(chan struct{})
+	go func() {
+		defer close(serveDone)
+		_ = httpSrv.Serve(ln)
+	}()
+
+	tr := &http.Transport{DialContext: ln.DialContext}
+	defer tr.CloseIdleConnections()
+	client := &http.Client{Transport: tr}
+
+	// 模拟桌面端 mainWebView 与 miniWebView 同时持有两条活跃 SSE 长连接（持续读取等待事件）
+	resps := make([]*http.Response, 2)
+	var drainWG sync.WaitGroup
+	for i := range resps {
+		resp, err := client.Get("http://127.0.0.1:8976/api/v1/events")
+		if err != nil {
+			t.Fatalf("open SSE stream #%d: %v", i, err)
+		}
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("SSE stream #%d status = %d", i, resp.StatusCode)
+		}
+		rd := bufio.NewReader(resp.Body)
+		line, err := rd.ReadString('\n')
+		if err != nil || !strings.Contains(line, "event: ready") {
+			t.Fatalf("SSE stream #%d expected ready event, got %q err=%v", i, line, err)
+		}
+		resps[i] = resp
+		drainWG.Add(1)
+		go func(r *bufio.Reader, body io.ReadCloser) {
+			defer drainWG.Done()
+			_, _ = io.Copy(io.Discard, r)
+			_ = body.Close()
+		}(rd, resp.Body)
+	}
+
+	// 先调 BeginShutdown 主动结束所有在途 SSE，再调 httpSrv.Shutdown 应在 < 200ms 内完成
+	start := time.Now()
+	app.BeginShutdown()
+	app.BeginShutdown() // 验证幂等不 panic
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := httpSrv.Shutdown(ctx); err != nil {
+		t.Fatalf("httpSrv.Shutdown failed: %v", err)
+	}
+	drainWG.Wait()
+	elapsed := time.Since(start)
+	if elapsed >= 200*time.Millisecond {
+		t.Fatalf("httpSrv.Shutdown with active SSE streams took %v, want < 200ms", elapsed)
+	}
+
+	app.Shutdown(ctx)
+	<-serveDone
+}
