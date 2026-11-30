@@ -4,7 +4,7 @@
 _gezi_script_dir="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 export GEZI_ROOT="$(cd "${_gezi_script_dir}/.." && pwd)"
 
-export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
+export PATH="${PATH}:/opt/homebrew/bin:/usr/local/bin"
 export GOPATH="${GEZI_ROOT}/.toolchain/gopath"
 export GOMODCACHE="${GEZI_ROOT}/.toolchain/gopath/pkg/mod"
 export GOCACHE="${GEZI_ROOT}/.toolchain/gocache"

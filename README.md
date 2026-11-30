@@ -1,6 +1,6 @@
 # GeZi-Web v2.4.4（鸽子下载器 · 跨平台四网盘 Go + WebUI 版）
 
-基于 **Go 1.27 标准库（零第三方依赖、零 `cgo`、零 `node_modules`、零外部 CDN）** 与原生内嵌 WebUI 构建的跨平台多网盘高并发下载器，协议与功能基线完整对标上游开源项目 [GeZi-downloader](https://github.com/huaotem-bot/GeZi-downloader) **v2.4.4**（`Copyright (C) 2026 Yi Yuan`，GNU AGPL-3.0），支持 **macOS 原生桌面** 与 **Linux / 群晖 NAS 极简 `FROM scratch` Docker** 双形态部署。
+基于 **Go 1.27 标准库（核心引擎零第三方依赖、零 `cgo`、零 `node_modules`、零外部 CDN）** 与 1:1 复刻上游视觉交互的离线内嵌 WebUI 构建的跨平台多网盘高并发下载器，协议与功能基线完整对标上游开源项目 [GeZi-downloader](https://github.com/huaotem-bot/GeZi-downloader) **v2.4.4**（`Copyright (C) 2026 Yi Yuan`，GNU AGPL-3.0），支持 **macOS 原生桌面与菜单栏驻留版（`GeZi.app`）**、**macOS 纯 Go WebUI 版** 与 **Linux / 群晖 NAS 极简 `FROM scratch` Docker** 三形态部署。
 
 ## 四网盘能力矩阵（v2.4.4 全量打通）
 
@@ -25,16 +25,17 @@
   - 直链过期（`401/403/410/412` / 错误页长度不符）按所属网盘自动重新取链无缝续传；
   - 慢连接中位数看门狗、`SpeedReconnectGovernor`、`RangeDowngradeGate`、`ConnectionClimber` 防抖保护。
 - **跨平台桌面与 NAS 自适应体验**：
-  - macOS 本机：Finder 高亮定位、一键拉起本机 VLC 边下边播、基于 `caffeinate -i -w <pid>` 的零孤儿防休眠守卫；
-  - Docker / 群晖 NAS：自动探测无头环境并隐藏本地桌面按钮，内置 `time/tzdata` 时区数据与 CA 根证书。
+  - **macOS 原生桌面版（`GeZi.app`）**：同进程内嵌原生 Cocoa + WebKit 窗口与浏览器 WebUI 双 UI 实时共存；支持顶部菜单栏驻留（左键单击切换 250px 置顶迷你小窗、左键双击唤醒主窗、右键动态控制菜单）、单实例重复打开自动唤醒、剪贴板复制四网盘分享链接静默预解析、主窗隐藏时右下角 6 秒非抢占轻通知、Finder 高亮定位、VLC 边下边播与 `caffeinate -i -w <pid>` 零孤儿防休眠守卫；
+  - **Docker / 群晖 NAS**：`desktop/` 与 `src/` 严格物理隔离，`src/platform/` 按 Go Build Tags 编译期裁剪，Linux `FROM scratch` Docker 镜像保持 **0 字节 GUI 代码**，自动探测无头环境隐藏桌面专属入口，内置 `time/tzdata` 时区数据与 CA 根证书。
 
 ## 目录结构
 
-- `src/`：纯生产源码（`module gezi`，不含任何测试、产物或运行时数据）
+- `src/`：纯 Go 标准库生产源码（`module gezi`，`CGO_ENABLED=0`，零 GUI 代码、零测试与运行产物）
+- `desktop/`：独立原生桌面壳模块（`module gezi-desktop`，通过 `replace gezi => ../src` 复用核心引擎，基于系统原生 Cocoa + WebKit 零第三方 Go 依赖，与 Docker 镜像物理隔离）
 - `tests/`：独立测试模块（`module gezi-tests`，通过 `replace gezi => ../src` 引用源码）
 - `deploy/docker/`：参考 `Dockerfile`、`docker-compose.yml` 与 [群晖 NAS / Docker 部署指南](deploy/docker/README.md)
-- `scripts/`：隔离工具链的构建、测试、运行与打包脚本
-- `dist/`：编译、macOS 发布包与群晖 Docker 离线镜像输出目录（gitignored）
+- `scripts/`：隔离工具链的构建、测试、运行与三端打包脚本
+- `dist/`：编译产物、`GeZi.app`、macOS 离线包与群晖 Docker 离线镜像输出目录（gitignored）
 - `runtime/`：运行时配置、密钥、账号、断点快照、日志与默认下载目录（gitignored）
 - `.toolchain/`：本地隔离 Go 缓存（gitignored，不污染宿主机全局环境）
 
@@ -44,20 +45,25 @@
 # 运行全量测试（支持 -race 并发竞态检测）
 ./scripts/test.sh -race
 
-# 构建本机单二进制至 dist/gezi
+# 打包 macOS 原生桌面与菜单栏驻留版至 dist/GeZi.app（原生 Cocoa + WebKit，自动生成图标并签名）
+./scripts/package-macos-app.sh
+
+# 构建本机纯 Go WebUI 单二进制至 dist/gezi
 ./scripts/build.sh
 
-# 启动服务（默认监听 http://127.0.0.1:8976，传 --open 自动打开浏览器）
+# 启动 WebUI 服务（默认监听 http://127.0.0.1:8976，传 --open 自动打开浏览器）
 ./scripts/run.sh --open
 
-# 打包 macOS 离线发布包至 dist/gezi-darwin-arm64/（含 SHA256SUMS.txt）
+# 打包 macOS 纯 Go WebUI 离线发布包至 dist/gezi-darwin-arm64/（含 SHA256SUMS.txt）
 ./scripts/package.sh
 
-# 打包极简 linux/amd64 Docker 离线镜像至 dist/gezi-synology-amd64/（免本地 Docker 守护进程）
+# 打包极简 linux/amd64 Docker 离线镜像至 dist/gezi-synology-amd64/（免本地 Docker 守护进程，0 字节 GUI 代码）
 ./scripts/package-docker.sh
 ```
 
-> 群晖 NAS / Container Manager / Docker Compose 完整部署步骤、宿主机挂载目录预创建指引与 UID/GID 权限说明，请参阅 **[deploy/docker/README.md](deploy/docker/README.md)**。
+> **macOS 双击运行说明**：打包完成后可直接双击打开 `dist/GeZi.app`（或拖入 `/Applications`）。原生桌面版默认将数据目录存于 `~/Library/Application Support/GeZi`（下载目录默认在其下的 `downloads/`，可在「设置」页自由修改，或通过 `GEZI_DATA_DIR` / `--data-dir` 覆盖）；运行期间同时可在任意浏览器访问 `http://127.0.0.1:8976` 实时同步操控。
+>
+> **群晖 NAS / Docker 部署**：完整部署步骤、宿主机挂载目录预创建指引与 UID/GID 权限说明，请参阅 **[deploy/docker/README.md](deploy/docker/README.md)**。
 
 常用启动参数与环境变量：
 - `--addr` / `GEZI_ADDR`：WebUI 监听地址（默认 `127.0.0.1:8976`，容器内默认 `0.0.0.0:8976`；绑定回环地址时自动开启 DNS Rebinding Host 白名单保护）

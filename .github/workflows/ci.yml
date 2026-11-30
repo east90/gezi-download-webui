@@ -48,3 +48,26 @@ jobs:
           GOOS: linux
           GOARCH: amd64
         run: go build -trimpath -ldflags="-s -w" -o /tmp/gezi-linux-amd64 ./cmd/gezi
+
+  macos-desktop-build:
+    name: macOS Native GeZi.app Build & Sign
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: desktop/go.mod
+
+      - name: Go vet (desktop)
+        working-directory: desktop
+        env:
+          CGO_ENABLED: "1"
+        run: go vet ./...
+
+      - name: Package and ad-hoc sign dist/GeZi.app
+        run: |
+          ./scripts/package-macos-app.sh
+          ./dist/GeZi.app/Contents/MacOS/gezi-desktop --version
