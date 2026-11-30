@@ -14,6 +14,8 @@ import (
 const (
 	// MaxCommandLength 口令文本长度上限，超过则不当作分享口令处理。
 	MaxCommandLength = 120
+	// MaxClipboardShareLength 剪贴板自动识别允许扫描的最大文本字节长度。
+	MaxClipboardShareLength = 20000
 )
 
 var (
@@ -135,6 +137,14 @@ func ParseShareURL(text string) (*ShareRef, bool) {
 	}
 
 	return ref, true
+}
+
+// ParseShareText 用于剪贴板等非受控文本入口：强制限制长度 <= 20000 后提取四网盘分享引用。
+func ParseShareText(text string) (*ShareRef, bool) {
+	if len(text) == 0 || len(text) > MaxClipboardShareLength {
+		return nil, false
+	}
+	return ParseShareURL(text)
 }
 
 // ParseShareInput 解析用户输入：优先尝试解析标准分享链接，否则识别夸克口令形态（/~xxx~:/）。

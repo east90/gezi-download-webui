@@ -22,6 +22,10 @@ const (
 	ThemeLight  = "light"
 	ThemeDark   = "dark"
 
+	OnCloseAsk            = "ask"
+	OnCloseMinimizeToTray = "minimize_to_tray"
+	OnCloseExit           = "exit"
+
 	defaultConcurrentTasks = 3
 	maxConcurrentTasks     = 16
 	defaultThreads         = 256
@@ -29,20 +33,25 @@ const (
 
 // Settings 保存用户可配置的应用设置（<dataDir>/config.json）。
 type Settings struct {
-	OutDir            string           `json:"out_dir"`
-	ConcurrentTasks   int              `json:"concurrent_tasks"`
-	SpeedTier         int              `json:"speed_tier"` // 0=标准(512), 1=输出(1024), 2=超载(3000)
-	Threads           int              `json:"threads"`    // 回落基准并发（默认 256）
-	ThreadsQuark      int              `json:"threads_quark"`
-	ThreadsUC         int              `json:"threads_uc"`
-	ThreadsAliyun     int              `json:"threads_aliyun"`
-	ThreadsXunlei     int              `json:"threads_xunlei"`
-	StrictVerify      bool             `json:"strict_verify"`
-	AutoClean         bool             `json:"auto_clean"`
-	UseSystemProxy    bool             `json:"use_system_proxy"`
-	Theme             string           `json:"theme"`
-	ActivePanKind     provider.PanKind `json:"active_pan_kind"`
-	LastBrowsePanKind provider.PanKind `json:"last_browse_pan_kind,omitempty"`
+	OutDir             string           `json:"out_dir"`
+	ConcurrentTasks    int              `json:"concurrent_tasks"`
+	SpeedTier          int              `json:"speed_tier"` // 0=标准(512), 1=输出(1024), 2=超载(3000)
+	Threads            int              `json:"threads"`    // 回落基准并发（默认 256）
+	ThreadsQuark       int              `json:"threads_quark"`
+	ThreadsUC          int              `json:"threads_uc"`
+	ThreadsAliyun      int              `json:"threads_aliyun"`
+	ThreadsXunlei      int              `json:"threads_xunlei"`
+	StrictVerify       bool             `json:"strict_verify"`
+	AutoClean          bool             `json:"auto_clean"`
+	UseSystemProxy     bool             `json:"use_system_proxy"`
+	Theme              string           `json:"theme"`
+	ActivePanKind      provider.PanKind `json:"active_pan_kind"`
+	LastBrowsePanKind  provider.PanKind `json:"last_browse_pan_kind,omitempty"`
+	ClipboardAutoParse bool             `json:"clipboard_auto_parse"`
+	OnCloseAction      string           `json:"on_close_action"`
+	MiniLeft           float64          `json:"mini_left,omitempty"`
+	MiniTop            float64          `json:"mini_top,omitempty"`
+	MiniPosSet         bool             `json:"mini_pos_set,omitempty"`
 }
 
 func defaultOutDir(dataDir string) string {
@@ -56,15 +65,17 @@ func defaultOutDir(dataDir string) string {
 func DefaultSettings(dataDir string) Settings {
 	outDir := defaultOutDir(dataDir)
 	return Settings{
-		OutDir:          outDir,
-		ConcurrentTasks: defaultConcurrentTasks,
-		SpeedTier:       int(budget.TierStandard),
-		Threads:         defaultThreads,
-		StrictVerify:    false,
-		AutoClean:       true,
-		UseSystemProxy:  false,
-		Theme:           ThemeSystem,
-		ActivePanKind:   provider.PanQuark,
+		OutDir:             outDir,
+		ConcurrentTasks:    defaultConcurrentTasks,
+		SpeedTier:          int(budget.TierStandard),
+		Threads:            defaultThreads,
+		StrictVerify:       false,
+		AutoClean:          true,
+		UseSystemProxy:     false,
+		Theme:              ThemeSystem,
+		ActivePanKind:      provider.PanQuark,
+		ClipboardAutoParse: true,
+		OnCloseAction:      OnCloseAsk,
 	}
 }
 
@@ -99,6 +110,14 @@ func (s *Settings) Normalize(dataDir string) {
 		s.Theme = ThemeDark
 	default:
 		s.Theme = ThemeSystem
+	}
+	switch strings.ToLower(strings.TrimSpace(s.OnCloseAction)) {
+	case OnCloseMinimizeToTray:
+		s.OnCloseAction = OnCloseMinimizeToTray
+	case OnCloseExit:
+		s.OnCloseAction = OnCloseExit
+	default:
+		s.OnCloseAction = OnCloseAsk
 	}
 	if !s.ActivePanKind.Valid() {
 		s.ActivePanKind = provider.PanQuark

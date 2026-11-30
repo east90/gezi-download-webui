@@ -136,6 +136,15 @@ type AppService struct {
 	sseSubs   map[uint64]chan sseEvent
 	sseNextID uint64
 
+	// 可选桌面壳回调与剪贴板静默解析缓存（无头/Docker 模式为空，零开销）
+	desktopMu        sync.Mutex
+	activateFn       func()
+	notifyFn         func(title, body string)
+	settingsChangeFn func(oldSettings, newSettings appstore.Settings)
+	clipLastKey      string
+	clipSeq          int64
+	latestClip       *ClipboardShareResult
+
 	stopOnce   sync.Once
 	stopCh     chan struct{}
 	unsubTasks func()
@@ -641,6 +650,7 @@ func (a *AppService) emitAuthExpired(kind provider.PanKind, accKey, msg string) 
 		"account_key": accKey,
 		"message":     msg,
 	})
+	a.notifyDesktop("账号登录态已失效", msg)
 }
 
 func (a *AppService) newQRLoginService() *qr.LoginService {
@@ -945,18 +955,35 @@ func (a *AppService) broadcastSSE(eventName string, data any) {
 func (a *AppService) bridgeTaskEvents(ch <-chan engine.TaskEvent) {
 	defer a.bgWG.Done()
 	lastProgressAt := make(map[string]time.Time)
+	hadActive := false
+	anyCompleted := false
 
 	for ev := range ch {
 		if ev.Type != "progress" {
-			active := 0
+			activeDownloading := 0
+			activeQueuedOrRunning := 0
 			for _, t := range a.scheduler.List() {
 				if t.State == engine.StateDownloading {
-					active++
+					activeDownloading++
+					activeQueuedOrRunning++
+				} else if t.State == engine.StateQueued {
+					activeQueuedOrRunning++
 				}
 			}
-			a.sleepGuard.SetActiveCount(active)
+			a.sleepGuard.SetActiveCount(activeDownloading)
 			delete(lastProgressAt, ev.Task.ID)
 			a.broadcastSSE("task", ev)
+
+			if ev.Task.State == engine.StateCompleted {
+				anyCompleted = true
+			}
+			if activeQueuedOrRunning > 0 {
+				hadActive = true
+			} else if anyCompleted && (hadActive || ev.Task.State == engine.StateCompleted) {
+				hadActive = false
+				anyCompleted = false
+				a.notifyDesktop("鸽子下载", "下载已完成")
+			}
 			continue
 		}
 

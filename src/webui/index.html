@@ -602,6 +602,33 @@
                 </div>
               </div>
 
+              <!-- 桌面端窗口与后台设置卡片（仅桌面模式或 macOS 显示，无头 Linux/Docker 自动隐藏） -->
+              <div class="card form-card hidden" id="card-window-settings">
+                <div class="card-head">
+                  <h3>窗口与后台</h3>
+                  <span class="muted">状态栏常驻与剪贴板联动</span>
+                </div>
+                <label class="toggle-row toggle-row-first">
+                  <div class="toggle-text">
+                    <span class="row-label">剪贴板自动解析</span>
+                    <span class="muted">在任意软件复制四网盘分享链接时静默预解析目录</span>
+                  </div>
+                  <span class="toggle-switch">
+                    <input id="set-clipboard-auto" type="checkbox" checked>
+                    <span class="toggle-slider"></span>
+                  </span>
+                </label>
+                <div class="form-row">
+                  <label>关闭主窗口按钮行为</label>
+                  <div class="segmented seg-sliding close-action-picker" id="close-action-picker" role="radiogroup" aria-label="关闭主窗口按钮行为">
+                    <div class="seg-thumb" aria-hidden="true"></div>
+                    <button type="button" class="seg-btn close-act-btn active" data-close-act="ask">每次询问</button>
+                    <button type="button" class="seg-btn close-act-btn" data-close-act="minimize_to_tray">最小化到状态栏</button>
+                    <button type="button" class="seg-btn close-act-btn" data-close-act="exit">直接退出</button>
+                  </div>
+                </div>
+              </div>
+
               <div class="card log-card">
                 <div class="panel-toolbar log-toolbar">
                   <h3>运行日志 <span class="badge badge-muted">已自动脱敏</span></h3>

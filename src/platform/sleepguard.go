@@ -5,19 +5,11 @@
 package platform
 
 import (
-	"os"
 	"os/exec"
-	"runtime"
-	"strconv"
 	"sync"
 )
 
-// SleepGuard 在有活跃下载任务时阻止 macOS 系统空闲休眠。
-//
-// 采用 `/usr/bin/caffeinate -i -w <当前进程PID>`：
-//   - `-i` 阻止系统空闲睡眠（不强行点亮屏幕）；
-//   - `-w <pid>` 将 caffeinate 生命周期绑定到主进程 PID，即使主进程被 SIGKILL，
-//     macOS 内核也会自动退出 caffeinate，100% 杜绝孤儿进程残留。
+// SleepGuard 在有活跃下载任务时阻止宿主机系统空闲休眠（macOS 下使用 caffeinate，其他平台无副作用）。
 type SleepGuard struct {
 	mu       sync.Mutex
 	disabled bool
@@ -84,49 +76,4 @@ func (g *SleepGuard) Stop() {
 	defer g.mu.Unlock()
 	g.active = 0
 	g.stopLocked()
-}
-
-func (g *SleepGuard) ensureStartedLocked() {
-	if g.disabled || g.cmd != nil || runtime.GOOS != "darwin" {
-		return
-	}
-	const bin = "/usr/bin/caffeinate"
-	if _, err := os.Stat(bin); err != nil {
-		return
-	}
-	cmd := exec.Command(bin, "-i", "-w", strconv.Itoa(os.Getpid()))
-	if err := cmd.Start(); err != nil {
-		return
-	}
-	done := make(chan struct{})
-	g.cmd = cmd
-	g.doneCh = done
-	go func(c *exec.Cmd, ch chan struct{}) {
-		_ = c.Wait()
-		close(ch)
-		g.mu.Lock()
-		if g.cmd == c {
-			g.cmd = nil
-			g.doneCh = nil
-		}
-		g.mu.Unlock()
-	}(cmd, done)
-}
-
-func (g *SleepGuard) stopLocked() {
-	if g.cmd == nil {
-		return
-	}
-	cmd := g.cmd
-	done := g.doneCh
-	g.cmd = nil
-	g.doneCh = nil
-	if cmd.Process != nil {
-		_ = cmd.Process.Kill()
-	}
-	if done != nil {
-		g.mu.Unlock()
-		<-done
-		g.mu.Lock()
-	}
 }

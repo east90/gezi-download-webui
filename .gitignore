@@ -1,5 +1,6 @@
 # 编译产物与离线发布包
 /dist/
+*.app
 *.tar
 *.tar.gz
 *.zip

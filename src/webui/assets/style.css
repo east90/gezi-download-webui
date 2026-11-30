@@ -1718,13 +1718,16 @@ select.input {
 .toggle-switch input:checked + .toggle-slider { background: var(--primary); }
 .toggle-switch input:checked + .toggle-slider::before { transform: translateX(18px); }
 
-/* 主题选择器 + 日志控制台 */
-.theme-picker {
+/* 主题选择器、窗口后台设置 + 日志控制台 */
+.theme-picker,
+.close-action-picker {
   width: 100%;
   display: grid;
   grid-template-columns: repeat(3, 1fr);
 }
-.theme-picker .seg-btn { text-align: center; padding: 7px 10px; }
+.theme-picker .seg-btn,
+.close-action-picker .seg-btn { text-align: center; padding: 7px 8px; }
+.toggle-row-first { padding-top: 2px; border-top: none; }
 
 .log-card {
   display: flex;

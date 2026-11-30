@@ -69,6 +69,11 @@ func NewHTTPServer(app *AppService) *HTTPServer {
 	mux.HandleFunc("POST /api/v1/system/open-outdir", s.handleSystemOpenOutDir)
 	mux.HandleFunc("POST /api/v1/system/reveal", s.handleSystemReveal)
 
+	// 桌面端单实例唤醒与剪贴板静默解析联动
+	mux.HandleFunc("POST /api/v1/desktop/activate", s.handleDesktopActivate)
+	mux.HandleFunc("GET /api/v1/desktop/clipboard/latest", s.handleDesktopClipboardLatest)
+	mux.HandleFunc("POST /api/v1/desktop/clipboard", s.handleDesktopClipboard)
+
 	// 收藏、历史、设置与脱敏日志
 	mux.HandleFunc("GET /api/v1/favorites", s.handleFavoritesList)
 	mux.HandleFunc("POST /api/v1/favorites", s.handleFavoritesAdd)

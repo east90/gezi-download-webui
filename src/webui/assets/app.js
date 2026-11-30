@@ -120,6 +120,9 @@
 
     // 导出弹窗上下文
     exportCtx: { source: '', format: 'plain', redact: false },
+
+    // 最近消费过的剪贴板预解析序号
+    lastClipboardSeq: 0,
   };
 
   const $ = (id) => document.getElementById(id);
@@ -211,7 +214,7 @@
     return svgIcon('file', 'file-ico');
   }
 
-  // ---------------- 桌面壳桥接（兼容未来 WebView2 / WKWebView / WebKitGTK） ----------------
+  // ---------------- 可选桌面壳窗口动作桥接 ----------------
 
   function postDesktopAction(action, payload) {
     if (window.__GEZI_DESKTOP__ && typeof window.__GEZI_DESKTOP__.windowAction === 'function') {
@@ -424,6 +427,7 @@
   function syncAllSliders() {
     syncSlidingThumb('download-mode-switch', '.seg-thumb', '.seg-btn.active');
     syncSlidingThumb('theme-switch', '.seg-thumb', '.theme-btn.active');
+    syncSlidingThumb('close-action-picker', '.seg-thumb', '.close-act-btn.active');
     syncSlidingThumb('tier-picker', '.tier-thumb', '.tier-btn.active');
     syncSlidingThumb('task-filter-bar', '.tab-underline', '.tab-btn.active');
   }
@@ -549,9 +553,82 @@
 
   function applyPlatformCapabilities() {
     const canReveal = !!(state.platform && state.platform.can_reveal);
+    const showDesktopCard = isDesktopShell || (state.platform && state.platform.os === 'darwin');
     $('btn-open-outdir')?.classList.toggle('hidden', !canReveal);
     $('btn-settings-open-dir')?.classList.toggle('hidden', !canReveal);
+    $('card-window-settings')?.classList.toggle('hidden', !showDesktopCard);
   }
+
+  function applyClipboardShare(payload, announce) {
+    if (isMiniView || !payload || !payload.seq || payload.seq <= state.lastClipboardSeq) return;
+    state.lastClipboardSeq = payload.seq;
+
+    const urlInput = $('share-url-input');
+    const pwdInput = $('share-pwd-input');
+    if (urlInput) {
+      urlInput.value = payload.raw_text || (payload.ref ? buildShareURL(payload.ref.kind, payload.ref.share_id) : '');
+    }
+    if (pwdInput) {
+      pwdInput.value = payload.ref?.passcode || '';
+    }
+
+    switchView('download');
+    const shareTabBtn = document.querySelector('#download-mode-switch [data-dl-tab="share"]');
+    if (shareTabBtn && !shareTabBtn.classList.contains('active')) {
+      shareTabBtn.click();
+    }
+
+    if (payload.error) {
+      if ($('share-status-hint')) $('share-status-hint').textContent = '';
+      if (announce) {
+        if (/尚未登录|失效|重新登录/.test(payload.error)) {
+          island.showNeedLogin(payload.ref?.kind || 'quark', payload.error);
+        } else {
+          notify('剪贴板自动解析失败：' + payload.error, 'err');
+        }
+      }
+      return;
+    }
+
+    if (payload.ref) {
+      state.share.ref = payload.ref;
+      state.share.capabilities = payload.capabilities || null;
+      state.share.stoken = payload.stoken || '';
+      state.share.path = [{ fid: payload.ref.start_fid || '0', name: '分享根目录' }];
+      state.share.items = payload.items || [];
+      state.share.selected.clear();
+      state.share.lastClickIdx = -1;
+      if ($('share-status-hint')) {
+        $('share-status-hint').textContent = `${payload.pan_name || panName(payload.ref.kind)}自动解析成功 · 共 ${state.share.items.length} 项`;
+      }
+      if ($('btn-share-fav-link')) $('btn-share-fav-link').disabled = false;
+      renderShareTable();
+      if (announce) {
+        island.show(`已自动解析 ${payload.pan_name || panName(payload.ref.kind)} 分享 · 共 ${state.share.items.length} 项`, { kind: 'ok', duration: 2400 });
+      }
+    }
+  }
+
+  async function syncLatestClipboardShare() {
+    if (isMiniView) return;
+    try {
+      const res = await api('GET', '/api/v1/desktop/clipboard/latest');
+      if (res && res.share) {
+        applyClipboardShare(res.share, true);
+      }
+    } catch (_) {}
+  }
+
+  // 供原生桌面壳在主窗口从状态栏重新显示时直接回调拉取最新状态与设置
+  window.__geziOnShowMain = () => {
+    syncLatestClipboardShare();
+    api('GET', '/api/v1/settings').then((res) => {
+      if (res && res.settings) {
+        state.settings = res.settings;
+        applySettingsToUI(state.settings);
+      }
+    }).catch(() => {});
+  };
 
   async function bootstrap() {
     try {
@@ -601,6 +678,9 @@
         updateDrivePanChips();
         if (isPanOnline(loggedPan)) {
           loadDriveDir('0', [{ fid: '0', name: '全部文件' }]);
+        }
+        if (data.clipboard_share) {
+          applyClipboardShare(data.clipboard_share, false);
         }
         refreshLogs();
         requestAnimationFrame(syncAllSliders);
@@ -662,6 +742,12 @@
         const d = JSON.parse(ev.data);
         island.showNeedLogin(d.pan_kind || state.accountTab, d.message || '账号登录态已失效，请重新登录');
         refreshAccounts(d.pan_kind || state.accountTab);
+      } catch (_) {}
+    });
+    es.addEventListener('clipboard_share', (ev) => {
+      try {
+        const d = JSON.parse(ev.data);
+        applyClipboardShare(d, true);
       } catch (_) {}
     });
   }
@@ -1802,6 +1888,14 @@
     if ($('set-autoclean')) $('set-autoclean').checked = !!s.auto_clean;
     if ($('set-strictverify')) $('set-strictverify').checked = !!s.strict_verify;
     if ($('set-proxy')) $('set-proxy').checked = !!s.use_system_proxy;
+    if ($('set-clipboard-auto')) {
+      $('set-clipboard-auto').checked = s.clipboard_auto_parse !== false;
+    }
+    const closeAct = ['ask', 'minimize_to_tray', 'exit'].includes(s.on_close_action) ? s.on_close_action : 'ask';
+    document.querySelectorAll('#close-action-picker .close-act-btn').forEach((b) => {
+      b.classList.toggle('active', b.dataset.closeAct === closeAct);
+    });
+    requestAnimationFrame(() => syncSlidingThumb('close-action-picker', '.seg-thumb', '.close-act-btn.active'));
     applyTheme(s.theme || 'system');
   }
 
@@ -1870,7 +1964,7 @@
   // ---------------- 全局事件绑定 ----------------
 
   function bindEvents() {
-    // 迷你窗口按钮
+    // 迷你窗口按钮与顶部拖拽
     $('btn-mini-close')?.addEventListener('click', () => {
       if (!postDesktopAction('hide-mini')) {
         window.location.href = '/';
@@ -1881,8 +1975,20 @@
         window.location.href = '/';
       }
     });
+    document.querySelector('.mini-topbar')?.addEventListener('mousedown', (e) => {
+      if (e.button !== 0 || e.target.closest('button')) return;
+      postDesktopAction('drag-mini');
+    });
 
-    // 桌面无边框标题栏按钮
+    // 桌面无边框标题栏按钮、原生拖拽与双击最大化
+    $('desktop-titlebar')?.addEventListener('mousedown', (e) => {
+      if (e.button !== 0 || e.target.closest('.titlebar-controls')) return;
+      postDesktopAction('drag-main');
+    });
+    $('desktop-titlebar')?.addEventListener('dblclick', (e) => {
+      if (e.target.closest('.titlebar-controls')) return;
+      postDesktopAction('maximize');
+    });
     $('desktop-titlebar')?.addEventListener('click', (e) => {
       const btn = e.target.closest('[data-win-act]');
       if (!btn) return;
@@ -1893,6 +1999,9 @@
         if (useEl) useEl.setAttribute('href', state.maximized ? '#icon-restore' : '#icon-maximize');
       }
       postDesktopAction(act);
+    });
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden && !isMiniView) syncLatestClipboardShare();
     });
 
     // 全局点击关闭右键菜单、Escape 关闭弹窗/菜单
@@ -1932,6 +2041,39 @@
           const names = { light: '浅色', dark: '深色', system: '跟随系统' };
           notify(`外观已切换为${names[theme] || theme}模式`, 'ok');
         } catch (_) {}
+      }
+    });
+
+    // 窗口与后台设置即时保存（剪贴板自动解析 + 关闭主窗口行为）
+    $('set-clipboard-auto')?.addEventListener('change', async (e) => {
+      if (!state.settings) return;
+      state.settings.clipboard_auto_parse = !!e.target.checked;
+      try {
+        const res = await api('PUT', '/api/v1/settings', state.settings);
+        state.settings = res.settings;
+        notify(state.settings.clipboard_auto_parse ? '已开启剪贴板自动解析' : '已关闭剪贴板自动解析', 'ok');
+      } catch (err) {
+        notify('保存设置失败：' + err.message, 'err');
+      }
+    });
+    $('close-action-picker')?.addEventListener('click', async (e) => {
+      const btn = e.target.closest('.close-act-btn');
+      if (!btn) return;
+      const act = btn.dataset.closeAct;
+      document.querySelectorAll('#close-action-picker .close-act-btn').forEach((b) => {
+        b.classList.toggle('active', b === btn);
+      });
+      requestAnimationFrame(() => syncSlidingThumb('close-action-picker', '.seg-thumb', '.close-act-btn.active'));
+      if (state.settings) {
+        state.settings.on_close_action = act;
+        try {
+          const res = await api('PUT', '/api/v1/settings', state.settings);
+          state.settings = res.settings;
+          const labels = { ask: '每次询问', minimize_to_tray: '最小化到状态栏', exit: '直接退出' };
+          notify(`关闭按钮行为已设为：${labels[act] || act}`, 'ok');
+        } catch (err) {
+          notify('保存设置失败：' + err.message, 'err');
+        }
       }
     });
 
@@ -2524,6 +2666,8 @@
         auto_clean: $('set-autoclean').checked,
         strict_verify: $('set-strictverify').checked,
         use_system_proxy: $('set-proxy').checked,
+        clipboard_auto_parse: $('set-clipboard-auto') ? $('set-clipboard-auto').checked : true,
+        on_close_action: document.querySelector('#close-action-picker .close-act-btn.active')?.dataset.closeAct || (state.settings?.on_close_action || 'ask'),
       };
       try {
         const res = await api('PUT', '/api/v1/settings', payload);

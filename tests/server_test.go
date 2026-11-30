@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1311,3 +1312,268 @@ func TestStage1TaskBatchGroupingAndPersistence(t *testing.T) {
 		t.Fatalf("GroupID/GroupName did not persist across restart: %+v", reloaded)
 	}
 }
+
+func TestDesktopSettingsActivateAndClipboardAutoParse(t *testing.T) {
+	mockMux := http.NewServeMux()
+	mockMux.HandleFunc("/account/info", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"success": true,
+			"data":    map[string]any{"nickname": "ClipTester", "id": "uid_clip"},
+		})
+	})
+	mockMux.HandleFunc("/1/clouddrive/share/sharepage/token", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"status": 200, "code": 0,
+			"data": map[string]any{"stoken": "ST_CLIP_OK"},
+		})
+	})
+	mockMux.HandleFunc("/1/clouddrive/share/sharepage/detail", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"status": 200, "code": 0,
+			"data": map[string]any{
+				"list": []map[string]any{
+					{"fid": "c_1", "file_name": "movie.mp4", "size": 1024, "dir": false, "share_fid_token": "tok_1"},
+					{"fid": "c_2", "file_name": "subs.srt", "size": 256, "dir": false, "share_fid_token": "tok_2"},
+				},
+			},
+			"metadata": map[string]any{"_total": 2},
+		})
+	})
+
+	mockSrv, _, mockTr := newMemTLSServer(mockMux)
+	defer func() {
+		mockTr.CloseIdleConnections()
+		mockSrv.Close()
+	}()
+
+	dataDir := t.TempDir()
+	// 1) 模拟旧版本不含 clipboard_auto_parse / on_close_action 的 config.json，验证平滑升级默认值
+	legacyCfg := `{"out_dir":"","concurrent_tasks":4,"theme":"dark"}`
+	if err := os.WriteFile(filepath.Join(dataDir, "config.json"), []byte(legacyCfg), 0o600); err != nil {
+		t.Fatalf("write legacy config: %v", err)
+	}
+
+	newApp := func() *server.AppService {
+		t.Helper()
+		app, err := server.NewAppService(server.AppConfig{
+			Version:   "2.4.4",
+			DataDir:   dataDir,
+			Transport: mockTr,
+			QuarkOpts: quark.ClientOptions{
+				APIBase:     mockSrv.URL,
+				AccountURL:  mockSrv.URL + "/account/info",
+				ConfigURL:   mockSrv.URL + "/1/clouddrive/config",
+				MinInterval: -1,
+			},
+			DisableSleepGuard: true,
+			DisableKeepAlive:  true,
+			DisableMoov:       true,
+		})
+		if err != nil {
+			t.Fatalf("NewAppService: %v", err)
+		}
+		return app
+	}
+
+	app := newApp()
+	gotDef := app.Settings().Get()
+	if !gotDef.ClipboardAutoParse || gotDef.OnCloseAction != appstore.OnCloseAsk || gotDef.MiniPosSet {
+		t.Fatalf("legacy upgrade defaults unexpected: %+v", gotDef)
+	}
+
+	// 保存迷你窗坐标 + 关闭行为 + 显式关闭剪贴板自动解析，并验证部分字段 PUT 不抹掉迷你窗坐标
+	if _, err := app.Settings().Update(func(s *appstore.Settings) {
+		s.MiniLeft = 1080
+		s.MiniTop = 42
+		s.MiniPosSet = true
+		s.OnCloseAction = appstore.OnCloseMinimizeToTray
+	}); err != nil {
+		t.Fatalf("Update mini pos: %v", err)
+	}
+
+	h := server.NewHTTPServer(app).Handler()
+	putRec := doAPIReq(t, h, http.MethodPut, "/api/v1/settings", map[string]any{
+		"theme": "light",
+	}, true)
+	if putRec.Code != http.StatusOK {
+		t.Fatalf("partial PUT settings got %d: %s", putRec.Code, putRec.Body.String())
+	}
+	afterPut := app.Settings().Get()
+	if !afterPut.MiniPosSet || afterPut.MiniLeft != 1080 || afterPut.MiniTop != 42 || afterPut.OnCloseAction != appstore.OnCloseMinimizeToTray || !afterPut.ClipboardAutoParse {
+		t.Fatalf("partial PUT clobbered desktop settings: %+v", afterPut)
+	}
+
+	// 非法 on_close_action 归一化为 ask；显式 false 持久化跨重启不丢失
+	if rec := doAPIReq(t, h, http.MethodPut, "/api/v1/settings", map[string]any{
+		"clipboard_auto_parse": false,
+		"on_close_action":      "invalid_mode",
+	}, true); rec.Code != http.StatusOK {
+		t.Fatalf("PUT disable clipboard failed: %d", rec.Code)
+	}
+	app.Shutdown(context.Background())
+
+	app = newApp()
+	defer app.Shutdown(context.Background())
+	reloaded := app.Settings().Get()
+	if reloaded.ClipboardAutoParse || reloaded.OnCloseAction != appstore.OnCloseAsk || !reloaded.MiniPosSet || reloaded.MiniLeft != 1080 {
+		t.Fatalf("reloaded desktop settings unexpected: %+v", reloaded)
+	}
+
+	// 2) 单实例激活回调与 CSRF 保护校验
+	var activated atomic.Int32
+	app.SetActivateHandler(func() {
+		activated.Add(1)
+	})
+	h = server.NewHTTPServer(app).Handler()
+
+	if rec := doAPIReq(t, h, http.MethodPost, "/api/v1/desktop/activate", nil, false); rec.Code != http.StatusForbidden {
+		t.Fatalf("activate without CSRF header got %d, want 403", rec.Code)
+	}
+	actRec := doAPIReq(t, h, http.MethodPost, "/api/v1/desktop/activate", nil, true)
+	if actRec.Code != http.StatusOK || activated.Load() != 1 || !strings.Contains(actRec.Body.String(), `"activated":true`) {
+		t.Fatalf("activate failed: code=%d count=%d body=%s", actRec.Code, activated.Load(), actRec.Body.String())
+	}
+
+	// 3) 剪贴板静默解析：关闭时忽略、开启后解析并去重、SSE 推送与桌面通知联动
+	if rec := doAPIReq(t, h, http.MethodPost, "/api/v1/accounts/cookie", map[string]any{
+		"kind":   "quark",
+		"cookie": "__pus=CLIP_PUS; __puus=CLIP_PUUS",
+	}, true); rec.Code != http.StatusOK {
+		t.Fatalf("import quark cookie failed: %d", rec.Code)
+	}
+
+	var (
+		notifiedMu sync.Mutex
+		notified   []string
+	)
+	app.SetNotifyHandler(func(title, body string) {
+		notifiedMu.Lock()
+		notified = append(notified, title+"|"+body)
+		notifiedMu.Unlock()
+	})
+
+	shareText := "分享给你夸克资源 https://pan.quark.cn/s/clip123456ab 提取码：8899"
+	// 当前 ClipboardAutoParse == false，应直接忽略
+	if _, ok := app.ProcessClipboardText(context.Background(), shareText); ok {
+		t.Fatal("clipboard parse should be ignored when ClipboardAutoParse is false")
+	}
+
+	// 重新开启 ClipboardAutoParse
+	if rec := doAPIReq(t, h, http.MethodPut, "/api/v1/settings", map[string]any{
+		"clipboard_auto_parse": true,
+	}, true); rec.Code != http.StatusOK {
+		t.Fatalf("re-enable clipboard_auto_parse failed: %d", rec.Code)
+	}
+
+	// 超长文本（>20000 字节）与无关文本应直接忽略
+	if _, ok := app.ProcessClipboardText(context.Background(), strings.Repeat("a", 20001)+shareText); ok {
+		t.Fatal("oversized clipboard text > 20000 bytes must be ignored")
+	}
+	if _, ok := app.ProcessClipboardText(context.Background(), "just normal clipboard text"); ok {
+		t.Fatal("non-share clipboard text must be ignored")
+	}
+
+	// 启动 SSE 订阅，验证 clipboard_share 事件实时广播
+	sseCtx, sseCancel := context.WithCancel(context.Background())
+	defer sseCancel()
+	sseReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8976/api/v1/events", nil).WithContext(sseCtx)
+	sseReq.Host = "127.0.0.1:8976"
+	ssePW := newPipeResponseWriter()
+	defer ssePW.pr.Close()
+	sseDone := make(chan struct{})
+	go func() {
+		defer close(sseDone)
+		defer ssePW.pw.Close()
+		h.ServeHTTP(ssePW, sseReq)
+	}()
+
+	// 等待 ready 事件确保已订阅
+	sseReader := bufio.NewReader(ssePW.pr)
+	readyLine, err := sseReader.ReadString('\n')
+	if err != nil || !strings.Contains(readyLine, "event: ready") {
+		t.Fatalf("expected SSE ready event, got %q err=%v", readyLine, err)
+	}
+	_, _ = sseReader.ReadString('\n')
+	_, _ = sseReader.ReadString('\n')
+
+	// 首次命中：应预解析、缓存、广播 SSE 与触发后台轻通知
+	clipRec := doAPIReq(t, h, http.MethodPost, "/api/v1/desktop/clipboard", map[string]any{"text": shareText}, true)
+	if clipRec.Code != http.StatusOK || !strings.Contains(clipRec.Body.String(), `"triggered":true`) || !strings.Contains(clipRec.Body.String(), "movie.mp4") {
+		t.Fatalf("clipboard parse unexpected: %d %s", clipRec.Code, clipRec.Body.String())
+	}
+
+	// 校验 SSE 收到 clipboard_share 事件
+	sawClipSSE := false
+	for i := 0; i < 16; i++ {
+		line, rerr := sseReader.ReadString('\n')
+		if rerr != nil {
+			break
+		}
+		if strings.Contains(line, "event: clipboard_share") {
+			sawClipSSE = true
+			break
+		}
+	}
+	sseCancel()
+	_ = ssePW.pr.Close()
+	<-sseDone
+	if !sawClipSSE {
+		t.Fatal("expected SSE stream to emit clipboard_share event")
+	}
+
+	// 同 kind:share_id 二次复制应去重（triggered == false）
+	if _, ok := app.ProcessClipboardText(context.Background(), shareText); ok {
+		t.Fatal("duplicate clipboard share should be deduplicated")
+	}
+
+	// GET /api/v1/desktop/clipboard/latest 应返回缓存目录
+	latestRec := doAPIReq(t, h, http.MethodGet, "/api/v1/desktop/clipboard/latest", nil, false)
+	if latestRec.Code != http.StatusOK || !strings.Contains(latestRec.Body.String(), "movie.mp4") {
+		t.Fatalf("clipboard latest unexpected: %d %s", latestRec.Code, latestRec.Body.String())
+	}
+
+	// 校验后台轻通知文案
+	notifiedMu.Lock()
+	gotNotified := append([]string(nil), notified...)
+	notifiedMu.Unlock()
+	if len(gotNotified) != 1 || !strings.Contains(gotNotified[0], "已解析 夸克网盘 分享 · 共 2 项") {
+		t.Fatalf("unexpected desktop notifications: %v", gotNotified)
+	}
+
+	// 关闭再重新开启剪贴板自动解析 -> 去重记忆应被清空，同链接可再次触发
+	_ = doAPIReq(t, h, http.MethodPut, "/api/v1/settings", map[string]any{"clipboard_auto_parse": false}, true)
+	_ = doAPIReq(t, h, http.MethodPut, "/api/v1/settings", map[string]any{"clipboard_auto_parse": true}, true)
+	if res, ok := app.ProcessClipboardText(context.Background(), shareText); !ok || res == nil || len(res.Items) != 2 {
+		t.Fatalf("expected re-trigger after toggle reset, ok=%v res=%+v", ok, res)
+	}
+
+	// 4) 校验 WebUI 包含桌面窗口设置卡片与剪贴板联动标记
+	htmlBody := doAPIReq(t, h, http.MethodGet, "/", nil, false).Body.String()
+	jsBody := doAPIReq(t, h, http.MethodGet, "/assets/app.js", nil, false).Body.String()
+	for _, needle := range []string{"card-window-settings", "set-clipboard-auto", "close-action-picker"} {
+		if !strings.Contains(htmlBody, needle) {
+			t.Fatalf("index.html missing desktop settings element %q", needle)
+		}
+	}
+	for _, needle := range []string{"clipboard_share", "drag-main", "drag-mini", "__geziOnShowMain"} {
+		if !strings.Contains(jsBody, needle) {
+			t.Fatalf("app.js missing desktop integration marker %q", needle)
+		}
+	}
+}
+
+type pipeResponseWriter struct {
+	hdr http.Header
+	pr  *io.PipeReader
+	pw  *io.PipeWriter
+}
+
+func newPipeResponseWriter() *pipeResponseWriter {
+	pr, pw := io.Pipe()
+	return &pipeResponseWriter{hdr: make(http.Header), pr: pr, pw: pw}
+}
+
+func (p *pipeResponseWriter) Header() http.Header         { return p.hdr }
+func (p *pipeResponseWriter) WriteHeader(int)             {}
+func (p *pipeResponseWriter) Write(b []byte) (int, error) { return p.pw.Write(b) }
+func (p *pipeResponseWriter) Flush()                      {}

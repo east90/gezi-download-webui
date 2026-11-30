@@ -95,122 +95,18 @@ func (s *HTTPServer) handleShareParse(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	ref, ok := provider.ParseShareURL(body.Text)
-	if !ok {
-		writeError(w, http.StatusBadRequest, "未识别到有效的网盘分享链接（支持夸克 / UC / 阿里云盘 / 迅雷云盘）")
-		return
-	}
-	if strings.TrimSpace(body.Passcode) != "" {
-		ref.Passcode = strings.TrimSpace(body.Passcode)
-	}
-
-	startFID := strings.TrimSpace(ref.StartFID)
-	if startFID == "" {
-		startFID = "0"
-	}
-
-	var (
-		stoken string
-		items  []provider.FileEntry
-		err    error
-	)
-
-	switch ref.Kind {
-	case provider.PanQuark:
-		cl, _, gerr := s.app.getQuarkClient("")
-		if gerr != nil {
-			writeError(w, http.StatusUnauthorized, gerr.Error())
-			return
-		}
-		stoken, err = cl.GetStoken(r.Context(), ref.ShareID, ref.Passcode)
-		if err != nil {
-			writeError(w, http.StatusBadGateway, err.Error())
-			return
-		}
-		if stoken == "" {
-			writeError(w, http.StatusBadRequest, "分享链接已失效或提取码错误")
-			return
-		}
-		items, err = cl.ShareDetail(r.Context(), ref.ShareID, stoken, startFID)
-
-	case provider.PanUC:
-		cl, _, gerr := s.app.getUCClient("")
-		if gerr != nil {
-			writeError(w, http.StatusUnauthorized, gerr.Error())
-			return
-		}
-		stoken, err = cl.GetStoken(r.Context(), ref.ShareID, ref.Passcode)
-		if err != nil {
-			writeError(w, http.StatusBadGateway, err.Error())
-			return
-		}
-		if stoken == "" {
-			writeError(w, http.StatusBadRequest, "UC 分享链接已失效或提取码错误")
-			return
-		}
-		items, err = cl.ShareDetail(r.Context(), ref.ShareID, stoken, startFID)
-
-	case provider.PanAliyun:
-		cl, _, gerr := s.app.getAliyunClient("")
-		if gerr != nil {
-			writeError(w, http.StatusUnauthorized, gerr.Error())
-			return
-		}
-		stoken, err = cl.GetShareToken(r.Context(), ref.ShareID, ref.Passcode)
-		if err != nil {
-			writeError(w, http.StatusBadGateway, err.Error())
-			return
-		}
-		items, err = cl.ListShareWithToken(r.Context(), ref.ShareID, stoken, startFID)
-
-	case provider.PanXunlei:
-		cl, _, gerr := s.app.getXunleiClient("")
-		if gerr != nil {
-			writeError(w, http.StatusUnauthorized, gerr.Error())
-			return
-		}
-		items, err = cl.ListShare(r.Context(), *ref, startFID)
-
-	default:
-		writeError(w, http.StatusBadRequest, fmt.Sprintf("不支持的网盘类型: %s", ref.Kind))
-		return
-	}
-
+	res, status, err := s.app.ParseShare(r.Context(), body.Text, body.Passcode)
 	if err != nil {
-		writeError(w, http.StatusBadGateway, err.Error())
+		writeError(w, status, err.Error())
 		return
 	}
-
-	// 记录解析历史（优先使用首个文件夹名，否则标注根目录文件数）
-	histName := fmt.Sprintf("（根目录）· %d 项", len(items))
-	isFolder := false
-	for _, it := range items {
-		if it.IsDir {
-			histName = it.Name
-			isFolder = true
-			break
-		}
-	}
-	if !isFolder && len(items) == 1 {
-		histName = items[0].Name
-	}
-	_ = s.app.history.AddShareHistory(appstore.ShareHistoryEntry{
-		PwdID:    ref.ShareID,
-		Passcode: ref.Passcode,
-		StartFID: startFID,
-		Name:     histName,
-		IsFolder: isFolder,
-		PanKind:  ref.Kind,
-	})
-	s.app.logs.Info(fmt.Sprintf("解析%s分享 %s 成功，共 %d 项", ref.Kind.DisplayName(), ref.ShareID, len(items)))
-
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":           true,
-		"ref":          ref,
-		"pan_name":     ref.Kind.DisplayName(),
-		"capabilities": provider.CapabilitiesOf(ref.Kind),
-		"stoken":       stoken,
-		"items":        items,
+		"ref":          &res.Ref,
+		"pan_name":     res.PanName,
+		"capabilities": res.Capabilities,
+		"stoken":       res.Stoken,
+		"items":        res.Items,
 	})
 }
 
@@ -1406,7 +1302,8 @@ func (s *HTTPServer) handleSettingsGet(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *HTTPServer) handleSettingsPut(w http.ResponseWriter, r *http.Request) {
-	var incoming appstore.Settings
+	oldSettings := s.app.settings.Get()
+	incoming := oldSettings
 	if err := decodeJSON(w, r, &incoming); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -1417,13 +1314,13 @@ func (s *HTTPServer) handleSettingsPut(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	oldSettings := s.app.settings.Get()
 	saved, err := s.app.settings.Save(incoming)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "保存设置失败："+err.Error())
 		return
 	}
 	s.app.reloadTransportIfProxyChanged(oldSettings.UseSystemProxy, saved.UseSystemProxy)
+	s.app.onSettingsChanged(oldSettings, saved)
 	s.app.logs.Info("已保存应用设置")
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":       true,

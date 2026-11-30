@@ -163,6 +163,7 @@ func (s *HTTPServer) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 		"favorites":        s.app.favorites.GetAll(),
 		"share_history":    s.app.history.GetShareHistory(),
 		"download_history": s.app.history.GetHistory(),
+		"clipboard_share":  s.app.LatestClipboardShare(),
 	})
 }
 
