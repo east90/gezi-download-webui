@@ -3,438 +3,861 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>鸽子下载 · GeZi-Web</title>
+  <title>鸽子下载</title>
   <link rel="icon" type="image/png" href="/assets/logo.png">
   <link rel="stylesheet" href="/assets/style.css">
 </head>
 <body>
-  <div class="app-shell">
-    <!-- 左侧精炼导航栏 -->
-    <aside class="sidebar">
-      <div class="brand">
-        <img src="/assets/logo.png" alt="GeZi Logo" class="brand-logo">
-        <div class="brand-meta">
-          <div class="brand-title">鸽子下载</div>
-          <div class="brand-sub" id="app-version">GeZi-Web</div>
-        </div>
+  <!-- 内联纯矢量 SVG 图标精灵表（与上游 Icons.xaml 1:1 对齐，零外部依赖） -->
+  <svg xmlns="http://www.w3.org/2000/svg" class="svg-sprite" aria-hidden="true">
+    <symbol id="icon-download" viewBox="0 0 24 24">
+      <path d="M12,3 L12,15 M6.5,9.5 L12,15 L17.5,9.5 M4,19 H20"/>
+    </symbol>
+    <symbol id="icon-activity" viewBox="0 0 24 24">
+      <path d="M3,12 H7 L9.5,6 L14.5,18 L17,12 H21"/>
+    </symbol>
+    <symbol id="icon-settings" viewBox="0 0 24 24">
+      <path d="M12,8.5 A3.5,3.5 0 1 1 12,15.5 A3.5,3.5 0 1 1 12,8.5 M19.4,15 A1.6,1.6 0 0 0 19.7,16.8 L19.8,16.9 A2,2 0 1 1 17,19.7 L16.9,19.6 A1.6,1.6 0 0 0 15.1,19.3 A1.6,1.6 0 0 0 14.2,20.7 V21 A2,2 0 1 1 10.2,21 V20.9 A1.6,1.6 0 0 0 9.2,19.5 A1.6,1.6 0 0 0 7.4,19.8 L7.3,19.9 A2,2 0 1 1 4.5,17.1 L4.6,17 A1.6,1.6 0 0 0 4.9,15.2 A1.6,1.6 0 0 0 3.5,14.3 H3.2 A2,2 0 1 1 3.2,10.3 H3.3 A1.6,1.6 0 0 0 4.7,9.3 A1.6,1.6 0 0 0 4.4,7.5 L4.3,7.4 A2,2 0 1 1 7.1,4.6 L7.2,4.7 A1.6,1.6 0 0 0 9,5 A1.6,1.6 0 0 0 9.9,3.6 V3.3 A2,2 0 1 1 13.9,3.3 V3.4 A1.6,1.6 0 0 0 14.8,4.8 A1.6,1.6 0 0 0 16.6,4.5 L16.7,4.4 A2,2 0 1 1 19.5,7.2 L19.4,7.3 A1.6,1.6 0 0 0 19.1,9.1 A1.6,1.6 0 0 0 20.5,10 H20.8 A2,2 0 1 1 20.8,14 H20.7 A1.6,1.6 0 0 0 19.4,15 Z"/>
+    </symbol>
+    <symbol id="icon-user" viewBox="0 0 24 24">
+      <path d="M12,4 A4,4 0 1 1 12,12 A4,4 0 1 1 12,4 M4.5,20.5 C4.5,16.9 7.9,14 12,14 C16.1,14 19.5,16.9 19.5,20.5"/>
+    </symbol>
+    <symbol id="icon-help" viewBox="0 0 24 24">
+      <path d="M12,2 A10,10 0 1 1 12,22 A10,10 0 1 1 12,2 M9.09,9 A3,3 0 0 1 14.92,10 C14.92,12 11.92,13 11.92,13 M12,17 L12.01,17"/>
+    </symbol>
+    <symbol id="icon-folder" viewBox="0 0 24 24">
+      <path d="M3,6.5 A1.5,1.5 0 0 1 4.5,5 H9 L11,7.5 H19.5 A1.5,1.5 0 0 1 21,9 V18 A1.5,1.5 0 0 1 19.5,19.5 H4.5 A1.5,1.5 0 0 1 3,18 Z"/>
+    </symbol>
+    <symbol id="icon-file" viewBox="0 0 24 24">
+      <path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z M14 2v5a1 1 0 0 0 1 1h5"/>
+    </symbol>
+    <symbol id="icon-file-video" viewBox="0 0 24 24">
+      <path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z M14 2v5a1 1 0 0 0 1 1h5 M15.033 13.44a.647.647 0 0 1 0 1.12l-4.065 2.352a.645.645 0 0 1-.968-.56v-4.704a.645.645 0 0 1 .967-.56z"/>
+    </symbol>
+    <symbol id="icon-file-image" viewBox="0 0 24 24">
+      <path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z M14 2v5a1 1 0 0 0 1 1h5 M8,12 a2,2 0 1 0 4,0 a2,2 0 1 0 -4,0 Z M20,17 l-1.296,-1.296 a2.41 2.41 0 0 0-3.408 0L9 22"/>
+    </symbol>
+    <symbol id="icon-file-audio" viewBox="0 0 24 24">
+      <path d="M4 6.835V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.706.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2h-.343 M14 2v5a1 1 0 0 0 1 1h5 M2 19a2 2 0 0 1 4 0v1a2 2 0 0 1-4 0v-4a6 6 0 0 1 12 0v4a2 2 0 0 1-4 0v-1a2 2 0 0 1 4 0"/>
+    </symbol>
+    <symbol id="icon-file-archive" viewBox="0 0 24 24">
+      <path d="M13.659 22H18a2 2 0 0 0 2-2V8a2.4 2.4 0 0 0-.706-1.706l-3.588-3.588A2.4 2.4 0 0 0 14 2H6a2 2 0 0 0-2 2v11.5 M14 2v5a1 1 0 0 0 1 1h5 M8 12v-1 M8 18v-2 M8 7V6 M6,20 a2,2 0 1 0 4,0 a2,2 0 1 0 -4,0 Z"/>
+    </symbol>
+    <symbol id="icon-file-doc" viewBox="0 0 24 24">
+      <path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z M14 2v5a1 1 0 0 0 1 1h5 M10 9H8 M16 13H8 M16 17H8"/>
+    </symbol>
+    <symbol id="icon-file-code" viewBox="0 0 24 24">
+      <path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z M14 2v5a1 1 0 0 0 1 1h5 M10 12.5 8 15l2 2.5 M14,12.5 l2,2.5 l-2,2.5"/>
+    </symbol>
+    <symbol id="icon-search" viewBox="0 0 24 24">
+      <path d="M10.5,4.5 A6,6 0 1 1 10.5,16.5 A6,6 0 1 1 10.5,4.5 M15,15 L20,20"/>
+    </symbol>
+    <symbol id="icon-scan" viewBox="0 0 24 24">
+      <path d="M3,7 V5 A2,2 0 0 1 5,3 H7 M17,3 H19 A2,2 0 0 1 21,5 V7 M21,17 V19 A2,2 0 0 1 19,21 H17 M7,21 H5 A2,2 0 0 1 3,19 V17 M3,12 H21"/>
+    </symbol>
+    <symbol id="icon-star" viewBox="0 0 24 24">
+      <path d="M11.525,2.295 A0.53,0.53 0 0 1 12.475,2.295 L14.785,6.974 A2.12,2.12 0 0 0 16.38,8.134 L21.546,8.89 A0.53,0.53 0 0 1 21.84,9.794 L18.104,13.432 A2.12,2.12 0 0 0 17.493,15.31 L18.375,20.45 A0.53,0.53 0 0 1 17.604,21.01 L12.986,18.582 A2.12,2.12 0 0 0 11.013,18.582 L6.396,21.01 A0.53,0.53 0 0 1 5.626,20.45 L6.507,15.311 A2.12,2.12 0 0 0 5.896,13.432 L2.16,9.795 A0.53,0.53 0 0 1 2.454,8.89 L7.619,8.135 A2.12,2.12 0 0 0 9.216,6.975 Z"/>
+    </symbol>
+    <symbol id="icon-history" viewBox="0 0 24 24">
+      <path d="M12,3 A9,9 0 1 0 21,12 M12,3 A9,9 0 0 1 21,12 M12,7 V12 L16,14.5"/>
+    </symbol>
+    <symbol id="icon-pause" viewBox="0 0 24 24">
+      <path d="M9,5 V19 M15,5 V19"/>
+    </symbol>
+    <symbol id="icon-play" viewBox="0 0 24 24">
+      <path d="M7,5 L19,12 L7,19 Z"/>
+    </symbol>
+    <symbol id="icon-trash" viewBox="0 0 24 24">
+      <path d="M3,6 L21,6 M19,6 L19,20 C19,21 18,22 17,22 L7,22 C6,22 5,21 5,20 L5,6 M8,6 L8,4 C8,3 9,2 10,2 L14,2 C15,2 16,3 16,4 L16,6 M10,11 L10,17 M14,11 L14,17"/>
+    </symbol>
+    <symbol id="icon-refresh" viewBox="0 0 24 24">
+      <path fill-rule="nonzero" d="M20.32,10.83 A8.4,8.4 0 1 1 17.4,5.57 L16.24,6.94 A6.6,6.6 0 1 0 18.54,11.08 Z M19.73,8.23 L18.24,4.57 L15.41,7.94 Z"/>
+    </symbol>
+    <symbol id="icon-link" viewBox="0 0 24 24">
+      <path d="M10,13.5 A4,4 0 0 0 15.7,13.5 L18.5,10.7 A4,4 0 0 0 12.8,5 L11.4,6.4 M14,10.5 A4,4 0 0 0 8.3,10.5 L5.5,13.3 A4,4 0 0 0 11.2,19 L12.6,17.6"/>
+    </symbol>
+    <symbol id="icon-copy" viewBox="0 0 24 24">
+      <path d="M10,8 H20 A2,2 0 0 1 22,10 V20 A2,2 0 0 1 20,22 H10 A2,2 0 0 1 8,20 V10 A2,2 0 0 1 10,8 Z M4,16 A2,2 0 0 1 2,14 V4 A2,2 0 0 1 4,2 H14 A2,2 0 0 1 16,4"/>
+    </symbol>
+    <symbol id="icon-arrow-up" viewBox="0 0 24 24">
+      <path d="M12,19 V5 M6,11 L12,5 L18,11"/>
+    </symbol>
+    <symbol id="icon-close" viewBox="0 0 24 24">
+      <path d="M6,6 L18,18 M18,6 L6,18"/>
+    </symbol>
+    <symbol id="icon-minimize" viewBox="0 0 24 24">
+      <path d="M6,12 H18"/>
+    </symbol>
+    <symbol id="icon-maximize" viewBox="0 0 24 24">
+      <path d="M6,6 H18 V18 H6 Z"/>
+    </symbol>
+    <symbol id="icon-restore" viewBox="0 0 24 24">
+      <path d="M8,8 H18 V18 H8 Z M6,4 H16 V6 M4,6 V16 H6"/>
+    </symbol>
+    <symbol id="icon-cloud-off" viewBox="0 0 24 24">
+      <path d="M10.94,5.274 A7,7 0 0 1 15.71,10 L17.5,10 A4.5,4.5 0 0 1 21.722,16.057 M18.796,18.81 A4.5,4.5 0 0 1 17.5,19 L9,19 A7,7 0 0 1 5.79,5.78 M2,2 L22,22"/>
+    </symbol>
+    <symbol id="icon-chevron-down" viewBox="0 0 24 24">
+      <path d="M6,9 L12,15 L18,9"/>
+    </symbol>
+    <symbol id="icon-chevron-right" viewBox="0 0 24 24">
+      <path d="M9,6 L15,12 L9,18"/>
+    </symbol>
+    <symbol id="icon-pin" viewBox="0 0 24 24">
+      <path d="M12,17 V22 M5,17 H19 V15 L17,13 V7 L18,5 H6 L7,7 V13 L5,15 Z"/>
+    </symbol>
+    <symbol id="icon-external" viewBox="0 0 24 24">
+      <path d="M14,4 H20 V10 M10,14 L20,4 M19,14 V19 A1,1 0 0 1 18,20 H5 A1,1 0 0 1 4,19 V6 A1,1 0 0 1 5,5 H10"/>
+    </symbol>
+  </svg>
+
+  <!-- 迷你悬浮仪表盘（/?view=mini，1:1 还原 MiniWindow.xaml） -->
+  <div class="mini-shell hidden" id="mini-shell" role="region" aria-label="鸽子下载迷你仪表盘">
+    <div class="mini-topbar">
+      <div class="mini-title-wrap">
+        <svg class="ico mini-brand-ico"><use href="#icon-download"/></svg>
+        <span class="mini-title" id="mini-title">鸽子下载</span>
       </div>
-
-      <div class="speed-card" id="global-speed-card" title="所有下载任务 5 秒平滑总速度">
-        <div class="speed-card-label">实时总速度</div>
-        <div class="speed-card-val" id="global-speed">0 B/s</div>
-        <div class="speed-card-sub" id="global-conn-stat">空闲 · 0 连接</div>
+      <button type="button" class="mini-close-btn" id="btn-mini-close" title="隐藏迷你窗" aria-label="关闭">
+        <svg class="ico"><use href="#icon-close"/></svg>
+      </button>
+    </div>
+    <div class="mini-metrics">
+      <div class="mini-metric">
+        <div class="mini-metric-label">总速度</div>
+        <div class="mini-metric-val" id="mini-speed">0 B/s</div>
       </div>
-
-      <nav class="nav-list" id="nav-list">
-        <button class="nav-item active" data-view="download">
-          <span class="nav-icon">⬇</span>
-          <span class="nav-label">下载解析</span>
-        </button>
-        <button class="nav-item" data-view="tasks">
-          <span class="nav-icon">⚡</span>
-          <span class="nav-label">传输任务</span>
-          <span class="nav-badge hidden" id="nav-active-badge">0</span>
-        </button>
-        <button class="nav-item" data-view="library">
-          <span class="nav-icon">★</span>
-          <span class="nav-label">收藏与历史</span>
-        </button>
-        <button class="nav-item" data-view="accounts">
-          <span class="nav-icon">👤</span>
-          <span class="nav-label">账号管理</span>
-          <span class="nav-dot" id="nav-account-dot" title="四网盘登录状态"></span>
-        </button>
-        <button class="nav-item" data-view="settings">
-          <span class="nav-icon">⚙</span>
-          <span class="nav-label">设置与日志</span>
-        </button>
-      </nav>
-
-      <div class="sidebar-footer">
-        <div class="account-mini" id="sidebar-account" data-view-jump="accounts">
-          <div class="avatar-circle" id="sidebar-avatar">?</div>
-          <div class="account-mini-info">
-            <div class="account-mini-name" id="sidebar-account-name">未登录网盘</div>
-            <div class="account-mini-sub" id="sidebar-account-space">点击管理四网盘账号</div>
-            <div class="sidebar-pan-dots" id="sidebar-pan-dots">
-              <span class="mini-pan-dot" data-mini-pan="quark" title="夸克网盘：未登录">夸</span>
-              <span class="mini-pan-dot" data-mini-pan="uc" title="UC网盘：未登录">UC</span>
-              <span class="mini-pan-dot" data-mini-pan="aliyun" title="阿里云盘：未登录">阿</span>
-              <span class="mini-pan-dot" data-mini-pan="xunlei" title="迅雷云盘：未登录">迅</span>
-            </div>
-          </div>
-        </div>
-        <div class="theme-switch" id="theme-switch" role="group" aria-label="主题切换">
-          <button class="theme-btn" data-theme-opt="system" title="跟随系统">自动</button>
-          <button class="theme-btn" data-theme-opt="light" title="浅色模式">浅色</button>
-          <button class="theme-btn" data-theme-opt="dark" title="深色模式">深色</button>
-        </div>
+      <div class="mini-metric">
+        <div class="mini-metric-label">已完成</div>
+        <div class="mini-metric-val" id="mini-done">0/0</div>
       </div>
-    </aside>
+      <div class="mini-metric">
+        <div class="mini-metric-label">剩余文件</div>
+        <div class="mini-metric-val" id="mini-rem">0 个</div>
+      </div>
+    </div>
+    <button type="button" class="mini-open-btn" id="btn-mini-open-main">打开主窗口</button>
+  </div>
 
-    <!-- 主内容区 -->
-    <main class="main-area">
-      <!-- 1. 下载解析页 -->
-      <section class="view active" id="view-download">
-        <header class="view-header">
-          <div class="segmented" id="download-mode-switch">
-            <button class="seg-btn active" data-dl-tab="share">分享链接</button>
-            <button class="seg-btn" data-dl-tab="drive">我的网盘</button>
-          </div>
-          <div class="header-actions">
-            <span class="sse-pill" id="sse-status" title="实时事件通道状态">● 已连接</span>
-          </div>
-        </header>
+  <!-- 主应用窗口框架 -->
+  <div class="app-frame" id="app-frame">
+    <!-- 可选 36px 桌面壳无边框标题栏（仅 ?shell=desktop 或 window.__GEZI_DESKTOP__ 时显示） -->
+    <header class="desktop-titlebar" id="desktop-titlebar">
+      <div class="titlebar-brand">
+        <img src="/assets/logo.png" alt="" class="titlebar-logo">
+        <span class="titlebar-title">鸽子下载</span>
+      </div>
+      <div class="titlebar-controls">
+        <button type="button" class="tb-btn" id="tb-minimize" data-win-act="minimize" title="最小化" aria-label="最小化">
+          <svg class="ico"><use href="#icon-minimize"/></svg>
+        </button>
+        <button type="button" class="tb-btn" id="tb-maximize" data-win-act="maximize" title="最大化" aria-label="最大化">
+          <svg class="ico" id="tb-max-ico"><use href="#icon-maximize"/></svg>
+        </button>
+        <button type="button" class="tb-btn tb-close" id="tb-close" data-win-act="close" title="关闭" aria-label="关闭">
+          <svg class="ico"><use href="#icon-close"/></svg>
+        </button>
+      </div>
+    </header>
 
-        <!-- 1A. 分享链接子面板 -->
-        <div class="subpanel active" id="subpanel-share">
-          <div class="card share-input-card" id="share-dropzone">
-            <div class="share-input-row">
-              <input id="share-url-input" type="text" class="input flex-1"
-                     placeholder="粘贴夸克 / UC / 阿里云盘 / 迅雷云盘分享链接或带提取码文案（支持拖拽或 Cmd+V 粘贴二维码截图）…">
-              <input id="share-pwd-input" type="text" class="input pwd-input" placeholder="提取码(可选)">
-              <button class="btn btn-primary" id="btn-parse-share">解析链接</button>
-              <button class="btn btn-ghost" id="btn-qr-file" title="从本地图片识别分享二维码">识图二维码</button>
-              <input id="qr-image-input" type="file" accept="image/*" class="hidden">
-            </div>
-            <div class="share-hint-row">
-              <span class="muted">支持夸克 / UC / 阿里云盘 / 迅雷云盘链接与口令文案自动识别；支持拖入或 <code>Cmd+V</code> 粘贴二维码图片</span>
-              <span class="muted" id="share-status-hint"></span>
-            </div>
-          </div>
-
-          <div class="card file-panel">
-            <div class="panel-toolbar">
-              <div class="breadcrumbs" id="share-breadcrumbs">
-                <span class="muted">请先解析一条分享链接</span>
-              </div>
-              <div class="toolbar-right">
-                <input id="share-search" type="search" class="input input-sm" placeholder="筛选当前目录…">
-                <button class="btn btn-sm btn-ghost" id="btn-share-fav-link" disabled>收藏链接</button>
-                <button class="btn btn-sm btn-ghost" id="btn-share-fav-file" disabled>收藏选中</button>
-              </div>
-            </div>
-
-            <div class="table-wrap">
-              <table class="file-table">
-                <thead>
-                  <tr>
-                    <th class="col-check"><input type="checkbox" id="share-check-all"></th>
-                    <th>名称</th>
-                    <th class="col-size">大小</th>
-                    <th class="col-type">类型</th>
-                  </tr>
-                </thead>
-                <tbody id="share-file-tbody">
-                  <tr><td colspan="4" class="empty-cell">暂无分享内容，在上方粘贴四家任一网盘链接开始解析</td></tr>
-                </tbody>
-              </table>
-            </div>
-
-            <div class="action-bar" id="share-action-bar">
-              <div class="action-summary" id="share-selected-summary">未选择文件（按住 Shift 点击可连选）</div>
-              <div class="action-buttons">
-                <button class="btn btn-primary" id="btn-share-dl-auto" disabled>智能下载</button>
-                <button class="btn btn-secondary" id="btn-share-dl-free" disabled title="优先免转存直接取链">免转存直下</button>
-                <button class="btn btn-secondary" id="btn-share-dl-save" disabled title="先转存到 /GeZi 取满速直链，下完自动清理">转存下载</button>
-                <button class="btn btn-ghost" id="btn-share-export" disabled>导出直链</button>
-              </div>
+    <div class="app-shell">
+      <!-- 左侧 220px 无边框留白导航栏（Surface 白底 vs AppBg 灰底） -->
+      <aside class="sidebar">
+        <div class="brand">
+          <img src="/assets/logo.png" alt="鸽子下载" class="brand-logo">
+          <div class="brand-meta">
+            <div class="brand-title">鸽子下载</div>
+            <div class="brand-sub">
+              <span id="app-version">v2.4.4</span>
+              <span class="sse-dot" id="sse-status" title="实时事件通道已连接"></span>
             </div>
           </div>
         </div>
 
-        <!-- 1B. 我的网盘子面板 -->
-        <div class="subpanel" id="subpanel-drive">
-          <div class="pan-bar" id="drive-pan-bar">
-            <button class="pan-chip active" data-pan="quark">
-              <span class="chip-dot" data-chip-dot="quark"></span>夸克网盘
-            </button>
-            <button class="pan-chip" data-pan="uc">
-              <span class="chip-dot" data-chip-dot="uc"></span>UC网盘
-            </button>
-            <button class="pan-chip" data-pan="aliyun">
-              <span class="chip-dot" data-chip-dot="aliyun"></span>阿里云盘
-            </button>
-            <button class="pan-chip" data-pan="xunlei">
-              <span class="chip-dot" data-chip-dot="xunlei"></span>迅雷云盘
-            </button>
-            <div class="space-inline" id="drive-space-box">
-              <span class="muted" id="drive-space-text">容量未知</span>
-              <div class="space-bar"><div class="space-bar-fill" id="drive-space-fill" style="width:0%"></div></div>
-            </div>
-          </div>
+        <nav class="nav-list" id="nav-list" aria-label="主导航">
+          <button type="button" class="nav-item active" data-view="download">
+            <svg class="ico nav-ico"><use href="#icon-download"/></svg>
+            <span class="nav-label">下载</span>
+          </button>
+          <button type="button" class="nav-item" data-view="tasks">
+            <svg class="ico nav-ico"><use href="#icon-activity"/></svg>
+            <span class="nav-label">任务</span>
+            <span class="nav-badge hidden" id="nav-active-badge">0</span>
+          </button>
+          <button type="button" class="nav-item" data-view="settings">
+            <svg class="ico nav-ico"><use href="#icon-settings"/></svg>
+            <span class="nav-label">设置</span>
+          </button>
+          <button type="button" class="nav-item" data-view="accounts">
+            <svg class="ico nav-ico"><use href="#icon-user"/></svg>
+            <span class="nav-label">登录</span>
+            <span class="nav-dot" id="nav-account-dot" title="四网盘登录状态"></span>
+          </button>
+          <button type="button" class="nav-item" data-view="about">
+            <svg class="ico nav-ico"><use href="#icon-help"/></svg>
+            <span class="nav-label">关于</span>
+          </button>
+        </nav>
 
-          <div class="card file-panel">
-            <div class="panel-toolbar">
-              <div class="breadcrumbs" id="drive-breadcrumbs">
-                <button class="crumb active" data-fid="0">全部文件</button>
+        <div class="sidebar-footer">
+          <button type="button" class="account-mini" id="sidebar-account" title="管理四网盘账号">
+            <div class="avatar-circle" id="sidebar-avatar">?</div>
+            <div class="account-mini-info">
+              <div class="account-mini-name" id="sidebar-account-name">未登录网盘</div>
+              <div class="account-mini-sub" id="sidebar-account-space">支持夸克 / UC / 阿里 / 迅雷</div>
+              <div class="sidebar-pan-dots" id="sidebar-pan-dots">
+                <span class="mini-pan-dot" data-mini-pan="quark" title="夸克网盘：未登录">夸</span>
+                <span class="mini-pan-dot" data-mini-pan="uc" title="UC网盘：未登录">UC</span>
+                <span class="mini-pan-dot" data-mini-pan="aliyun" title="阿里云盘：未登录">阿</span>
+                <span class="mini-pan-dot" data-mini-pan="xunlei" title="迅雷云盘：未登录">迅</span>
               </div>
-              <div class="toolbar-right">
-                <div class="segmented segmented-sm hidden" id="aliyun-drive-switch" role="group" aria-label="阿里云盘空间切换">
-                  <button class="seg-btn active" data-drive-type="resource">资源库</button>
-                  <button class="seg-btn" data-drive-type="backup">备份盘</button>
+            </div>
+          </button>
+          <div class="sidebar-hints" id="sidebar-hints">
+            <div class="hint-line"><kbd>Shift</kbd> <span>点击可连选文件</span></div>
+            <div class="hint-line"><kbd>右键</kbd> <span>文件菜单 / 任务操作</span></div>
+          </div>
+        </div>
+      </aside>
+
+      <!-- 右侧内容区 -->
+      <main class="main-area" id="main-area">
+        <!-- 1. 下载页（分享链接 ↔ 我的网盘） -->
+        <section class="view active" id="view-download">
+          <header class="view-header">
+            <div class="segmented seg-sliding" id="download-mode-switch" role="tablist">
+              <div class="seg-thumb" aria-hidden="true"></div>
+              <button type="button" class="seg-btn active" data-dl-tab="share" role="tab">分享链接</button>
+              <button type="button" class="seg-btn" data-dl-tab="drive" role="tab">我的网盘</button>
+            </div>
+            <div class="header-actions">
+              <button type="button" class="btn btn-ghost btn-sm" id="btn-open-favorites" title="查看收藏夹">
+                <svg class="ico"><use href="#icon-star"/></svg>
+                <span>收藏</span>
+                <span class="count-pill hidden" id="fav-count-pill">0</span>
+              </button>
+              <button type="button" class="btn btn-ghost btn-sm" id="btn-open-share-history" title="查看解析历史">
+                <svg class="ico"><use href="#icon-history"/></svg>
+                <span>历史</span>
+              </button>
+            </div>
+          </header>
+
+          <!-- 1A. 分享链接子面板 -->
+          <div class="subpanel active" id="subpanel-share">
+            <div class="card share-input-card" id="share-dropzone">
+              <div class="raycast-bar">
+                <div class="raycast-field">
+                  <svg class="ico raycast-lead"><use href="#icon-link"/></svg>
+                  <input id="share-url-input" type="text" class="raycast-input"
+                         placeholder="粘贴夸克 / UC / 阿里云盘 / 迅雷云盘分享链接或口令，支持拖拽 / Cmd+V 二维码截图…">
+                  <button type="button" class="icon-btn" id="btn-qr-file" title="从本地图片识别分享二维码" aria-label="识别二维码图片">
+                    <svg class="ico"><use href="#icon-scan"/></svg>
+                  </button>
+                  <input id="qr-image-input" type="file" accept="image/*" class="hidden">
+                  <span class="raycast-sep" aria-hidden="true"></span>
+                  <input id="share-pwd-input" type="text" class="raycast-pwd" placeholder="提取码" maxlength="16">
                 </div>
-                <input id="drive-search" type="search" class="input input-sm" placeholder="筛选当前目录…">
-                <button class="btn btn-sm btn-ghost" id="btn-drive-refresh">刷新目录</button>
+                <button type="button" class="btn btn-solid" id="btn-parse-share">解析</button>
+              </div>
+              <div class="share-hint-row">
+                <span class="muted">自动识别四网盘分享链接与提取码，支持拖拽或粘贴二维码截图</span>
+                <span class="muted" id="share-status-hint"></span>
               </div>
             </div>
 
-            <div class="table-wrap">
-              <table class="file-table">
-                <thead>
-                  <tr>
-                    <th class="col-check"><input type="checkbox" id="drive-check-all"></th>
-                    <th>名称</th>
-                    <th class="col-size">大小</th>
-                    <th class="col-type">类型</th>
-                  </tr>
-                </thead>
-                <tbody id="drive-file-tbody">
-                  <tr><td colspan="4" class="empty-cell">请先在「账号管理」登录对应网盘账号后浏览我的网盘</td></tr>
-                </tbody>
-              </table>
-            </div>
+            <div class="card file-panel">
+              <div class="panel-toolbar">
+                <div class="breadcrumbs-wrap">
+                  <button type="button" class="icon-btn hidden" id="btn-share-up" title="返回上级目录" aria-label="返回上级目录">
+                    <svg class="ico"><use href="#icon-arrow-up"/></svg>
+                  </button>
+                  <div class="breadcrumbs" id="share-breadcrumbs">
+                    <span class="muted">请先粘贴并解析一条分享链接</span>
+                  </div>
+                </div>
+                <div class="toolbar-right">
+                  <div class="search-box">
+                    <svg class="ico search-ico"><use href="#icon-search"/></svg>
+                    <input id="share-search" type="search" class="search-input" placeholder="筛选文件名…">
+                  </div>
+                  <button type="button" class="btn btn-sm btn-ghost" id="btn-share-fav-link" disabled title="收藏当前分享链接">
+                    <svg class="ico"><use href="#icon-star"/></svg>
+                    <span>收藏链接</span>
+                  </button>
+                </div>
+              </div>
 
-            <div class="action-bar">
-              <div class="action-summary" id="drive-selected-summary">未选择文件（按住 Shift 点击可连选）</div>
-              <div class="action-buttons">
-                <button class="btn btn-primary" id="btn-drive-download" disabled>下载选中</button>
-                <button class="btn btn-ghost" id="btn-drive-export" disabled>导出直链</button>
+              <div class="table-wrap">
+                <table class="file-table">
+                  <thead>
+                    <tr>
+                      <th class="col-check"><input type="checkbox" id="share-check-all" aria-label="全选"></th>
+                      <th>名称</th>
+                      <th class="col-size">大小</th>
+                      <th class="col-type">类型</th>
+                    </tr>
+                  </thead>
+                  <tbody id="share-file-tbody">
+                    <tr><td colspan="4" class="empty-cell">暂无分享内容，在上方粘贴四家任一网盘链接开始解析</td></tr>
+                  </tbody>
+                </table>
+              </div>
+
+              <div class="action-bar" id="share-action-bar">
+                <div class="action-summary" id="share-selected-summary">未选择文件（按住 Shift 点击可连选，右键打开菜单）</div>
+                <div class="action-buttons">
+                  <button type="button" class="btn btn-solid btn-sm" id="btn-share-dl-auto" disabled>
+                    <svg class="ico"><use href="#icon-download"/></svg>
+                    <span>下载</span>
+                  </button>
+                  <button type="button" class="btn btn-secondary btn-sm" id="btn-share-dl-free" disabled title="优先免转存直接取链">免转存下载</button>
+                  <button type="button" class="btn btn-secondary btn-sm" id="btn-share-dl-save" disabled title="先转存到 /GeZi 取满速直链，下完自动清理">转存下载</button>
+                  <button type="button" class="btn btn-ghost btn-sm" id="btn-share-fav-file" disabled>
+                    <svg class="ico"><use href="#icon-star"/></svg>
+                    <span>收藏</span>
+                  </button>
+                  <button type="button" class="btn btn-ghost btn-sm" id="btn-share-export" disabled>
+                    <svg class="ico"><use href="#icon-copy"/></svg>
+                    <span>导出直链</span>
+                  </button>
+                </div>
               </div>
             </div>
           </div>
-        </div>
-      </section>
 
-      <!-- 2. 传输任务页 -->
-      <section class="view" id="view-tasks">
-        <header class="view-header">
-          <div class="segmented" id="task-filter-bar">
-            <button class="seg-btn active" data-task-filter="all">全部</button>
-            <button class="seg-btn" data-task-filter="active">进行中</button>
-            <button class="seg-btn" data-task-filter="paused">已暂停</button>
-            <button class="seg-btn" data-task-filter="completed">已完成</button>
-            <button class="seg-btn" data-task-filter="failed">失败</button>
-          </div>
-          <div class="header-actions">
-            <button class="btn btn-sm btn-ghost" id="btn-tasks-pause-all">全部暂停</button>
-            <button class="btn btn-sm btn-ghost" id="btn-tasks-resume-all">全部恢复</button>
-            <button class="btn btn-sm btn-ghost" id="btn-tasks-clear-done">清空已完成</button>
-            <button class="btn btn-sm btn-secondary" id="btn-open-outdir">打开下载目录</button>
-          </div>
-        </header>
-
-        <div class="task-list" id="task-list">
-          <div class="empty-state card">暂无传输任务，去「下载解析」添加文件吧</div>
-        </div>
-      </section>
-
-      <!-- 3. 收藏与历史页 -->
-      <section class="view" id="view-library">
-        <header class="view-header">
-          <div class="segmented" id="library-tab-bar">
-            <button class="seg-btn active" data-lib-tab="favorites">收藏夹</button>
-            <button class="seg-btn" data-lib-tab="shares">解析历史</button>
-            <button class="seg-btn" data-lib-tab="downloads">下载历史</button>
-          </div>
-          <div class="header-actions" id="library-actions">
-            <button class="btn btn-sm btn-secondary" id="btn-probe-favorites">批量检测有效性</button>
-            <button class="btn btn-sm btn-ghost hidden" id="btn-clear-share-history">清空解析历史</button>
-            <button class="btn btn-sm btn-ghost hidden" id="btn-clear-dl-history">清空下载历史</button>
-          </div>
-        </header>
-
-        <div class="subpanel active" id="subpanel-lib-favorites">
-          <div class="card list-card" id="favorites-list">
-            <div class="empty-cell">暂无收藏条目</div>
-          </div>
-        </div>
-        <div class="subpanel" id="subpanel-lib-shares">
-          <div class="card list-card" id="share-history-list">
-            <div class="empty-cell">暂无解析历史</div>
-          </div>
-        </div>
-        <div class="subpanel" id="subpanel-lib-downloads">
-          <div class="card list-card" id="dl-history-list">
-            <div class="empty-cell">暂无下载历史</div>
-          </div>
-        </div>
-      </section>
-
-      <!-- 4. 账号管理页（四网盘统一管理） -->
-      <section class="view" id="view-accounts">
-        <header class="view-header">
-          <div class="pan-bar" id="account-pan-tabs">
-            <button class="pan-chip active" data-acc-pan="quark">
-              <span class="chip-dot" data-acc-dot="quark"></span>夸克网盘
-              <span class="chip-tag" data-acc-count="quark">0</span>
-            </button>
-            <button class="pan-chip" data-acc-pan="uc">
-              <span class="chip-dot" data-acc-dot="uc"></span>UC网盘
-              <span class="chip-tag" data-acc-count="uc">0</span>
-            </button>
-            <button class="pan-chip" data-acc-pan="aliyun">
-              <span class="chip-dot" data-acc-dot="aliyun"></span>阿里云盘
-              <span class="chip-tag" data-acc-count="aliyun">0</span>
-            </button>
-            <button class="pan-chip" data-acc-pan="xunlei">
-              <span class="chip-dot" data-acc-dot="xunlei"></span>迅雷云盘
-              <span class="chip-tag" data-acc-count="xunlei">0</span>
-            </button>
-          </div>
-          <div class="header-actions" id="account-header-actions">
-            <button class="btn btn-primary" id="btn-open-qr-login">App 扫码登录</button>
-            <button class="btn btn-primary hidden" id="btn-open-xl-sms">手机号短信登录</button>
-            <button class="btn btn-secondary hidden" id="btn-open-xl-pwd">账号密码登录</button>
-            <button class="btn btn-secondary" id="btn-open-cookie-login">粘贴凭据登录</button>
-            <button class="btn btn-ghost" id="btn-validate-primary">校验当前账号</button>
-          </div>
-        </header>
-
-        <div class="card account-section">
-          <div class="section-head">
-            <div>
-              <h3 id="account-panel-title">夸克网盘账号</h3>
-              <p class="muted" id="account-panel-desc">独立加密目录 <code>accounts/quark/</code>（AES-256-GCM · 0600），支持多账号切换与令牌自动续期</p>
+          <!-- 1B. 我的网盘子面板 -->
+          <div class="subpanel" id="subpanel-drive">
+            <div class="pan-bar" id="drive-pan-bar">
+              <button type="button" class="pan-chip active" data-pan="quark">
+                <span class="chip-dot" data-chip-dot="quark"></span>夸克网盘
+              </button>
+              <button type="button" class="pan-chip" data-pan="uc">
+                <span class="chip-dot" data-chip-dot="uc"></span>UC网盘
+              </button>
+              <button type="button" class="pan-chip" data-pan="aliyun">
+                <span class="chip-dot" data-chip-dot="aliyun"></span>阿里云盘
+              </button>
+              <button type="button" class="pan-chip" data-pan="xunlei">
+                <span class="chip-dot" data-chip-dot="xunlei"></span>迅雷云盘
+              </button>
+              <div class="space-inline" id="drive-space-box">
+                <span class="muted" id="drive-space-text">容量未知</span>
+                <div class="space-bar"><div class="space-bar-fill" id="drive-space-fill" style="width:0%"></div></div>
+              </div>
             </div>
-            <div class="account-space-badge" id="account-space-badge">未登录</div>
-          </div>
-          <div class="account-grid" id="active-pan-account-list">
-            <div class="empty-cell">暂无已保存账号</div>
-          </div>
-        </div>
 
-        <div class="card account-section">
-          <div class="section-head">
-            <div>
+            <div class="card file-panel">
+              <div class="panel-toolbar">
+                <div class="breadcrumbs-wrap">
+                  <button type="button" class="icon-btn hidden" id="btn-drive-up" title="返回上级目录" aria-label="返回上级目录">
+                    <svg class="ico"><use href="#icon-arrow-up"/></svg>
+                  </button>
+                  <div class="breadcrumbs" id="drive-breadcrumbs">
+                    <button type="button" class="crumb active" data-drive-crumb="0">全部文件</button>
+                  </div>
+                </div>
+                <div class="toolbar-right">
+                  <div class="segmented segmented-sm hidden" id="aliyun-drive-switch" role="group" aria-label="阿里云盘空间切换">
+                    <button type="button" class="seg-btn active" data-drive-type="resource">资源库</button>
+                    <button type="button" class="seg-btn" data-drive-type="backup">备份盘</button>
+                  </div>
+                  <div class="search-box">
+                    <svg class="ico search-ico"><use href="#icon-search"/></svg>
+                    <input id="drive-search" type="search" class="search-input" placeholder="筛选文件名…">
+                  </div>
+                  <button type="button" class="btn btn-sm btn-ghost" id="btn-drive-refresh" title="刷新目录">
+                    <svg class="ico ico-fill"><use href="#icon-refresh"/></svg>
+                    <span>刷新</span>
+                  </button>
+                </div>
+              </div>
+
+              <div class="table-wrap">
+                <table class="file-table">
+                  <thead>
+                    <tr>
+                      <th class="col-check"><input type="checkbox" id="drive-check-all" aria-label="全选"></th>
+                      <th>名称</th>
+                      <th class="col-size">大小</th>
+                      <th class="col-type">类型</th>
+                    </tr>
+                  </thead>
+                  <tbody id="drive-file-tbody">
+                    <tr><td colspan="4" class="empty-cell">请先在「登录」页登录对应网盘账号后浏览我的网盘</td></tr>
+                  </tbody>
+                </table>
+              </div>
+
+              <div class="action-bar">
+                <div class="action-summary" id="drive-selected-summary">未选择文件（按住 Shift 点击可连选，右键打开菜单）</div>
+                <div class="action-buttons">
+                  <button type="button" class="btn btn-solid btn-sm" id="btn-drive-download" disabled>
+                    <svg class="ico"><use href="#icon-download"/></svg>
+                    <span>下载选中</span>
+                  </button>
+                  <button type="button" class="btn btn-ghost btn-sm" id="btn-drive-export" disabled>
+                    <svg class="ico"><use href="#icon-copy"/></svg>
+                    <span>导出直链</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 2. 任务页（四标签过滤 + 实时总速 + 二维折叠分组：网盘 -> 批次） -->
+        <section class="view" id="view-tasks">
+          <header class="view-header task-header">
+            <div class="tab-bar" id="task-filter-bar" role="tablist">
+              <div class="tab-underline" aria-hidden="true"></div>
+              <button type="button" class="tab-btn active" data-task-filter="all" role="tab">
+                <span>全部</span><span class="tab-count" data-filter-count="all">0</span>
+              </button>
+              <button type="button" class="tab-btn" data-task-filter="active" role="tab">
+                <span>下载中</span><span class="tab-count" data-filter-count="active">0</span>
+              </button>
+              <button type="button" class="tab-btn" data-task-filter="paused" role="tab">
+                <span>已暂停</span><span class="tab-count" data-filter-count="paused">0</span>
+              </button>
+              <button type="button" class="tab-btn" data-task-filter="completed" role="tab">
+                <span>已完成</span><span class="tab-count" data-filter-count="completed">0</span>
+              </button>
+              <button type="button" class="tab-btn" data-task-filter="failed" role="tab">
+                <span>失败</span><span class="tab-count" data-filter-count="failed">0</span>
+              </button>
+            </div>
+            <div class="header-actions task-header-right">
+              <div class="speed-pill" id="global-speed-card" title="所有下载任务 5 秒平滑总速度">
+                <span class="speed-pill-val" id="global-speed">0 B/s</span>
+                <span class="speed-pill-sub" id="global-conn-stat">空闲 · 0 连接</span>
+              </div>
+              <button type="button" class="btn btn-sm btn-ghost" id="btn-tasks-pause-all" title="暂停全部任务">
+                <svg class="ico"><use href="#icon-pause"/></svg>
+                <span>全部暂停</span>
+              </button>
+              <button type="button" class="btn btn-sm btn-ghost" id="btn-tasks-resume-all" title="恢复全部任务">
+                <svg class="ico"><use href="#icon-play"/></svg>
+                <span>全部恢复</span>
+              </button>
+              <button type="button" class="btn btn-sm btn-ghost" id="btn-tasks-clear-done" title="清空已完成记录">
+                <svg class="ico"><use href="#icon-trash"/></svg>
+                <span>清空完成</span>
+              </button>
+              <button type="button" class="btn btn-sm btn-ghost" id="btn-open-dl-history" title="查看历史下载记录">
+                <svg class="ico"><use href="#icon-history"/></svg>
+                <span>历史</span>
+              </button>
+              <button type="button" class="btn btn-sm btn-secondary" id="btn-open-outdir" title="打开本地下载目录">
+                <svg class="ico"><use href="#icon-folder"/></svg>
+                <span>打开目录</span>
+              </button>
+            </div>
+          </header>
+
+          <div class="task-list" id="task-list">
+            <div class="empty-state card">
+              <svg class="ico empty-ico"><use href="#icon-download"/></svg>
+              <div>暂无下载任务，前往「下载」添加文件</div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 3. 设置页（双列独立卡片栈：左性能/目录/开关 · 右外观主题/脱敏日志） -->
+        <section class="view" id="view-settings">
+          <header class="view-header">
+            <h2 class="view-title">设置</h2>
+            <div class="header-actions">
+              <button type="button" class="btn btn-solid btn-sm" id="btn-save-settings">保存设置</button>
+            </div>
+          </header>
+
+          <div class="settings-columns">
+            <!-- 左列独立卡片栈 -->
+            <div class="settings-col">
+              <div class="card form-card">
+                <div class="card-head">
+                  <h3>性能档位与并发</h3>
+                  <span class="muted">各网盘独立连接预算，互不抢占</span>
+                </div>
+
+                <div class="form-row">
+                  <label>加速档位</label>
+                  <div class="tier-picker" id="tier-picker" role="radiogroup">
+                    <div class="tier-thumb" aria-hidden="true"></div>
+                    <button type="button" class="tier-btn tier-0 active" data-tier="0">
+                      <strong>标准</strong><span>512 路</span>
+                    </button>
+                    <button type="button" class="tier-btn tier-1" data-tier="1">
+                      <strong>输出</strong><span>1024 路</span>
+                    </button>
+                    <button type="button" class="tier-btn tier-2" data-tier="2">
+                      <strong>超载</strong><span>3000 路</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div class="pan-slider-group">
+                  <div class="slider-row">
+                    <div class="slider-head">
+                      <label for="set-threads-quark">夸克单任务并发连接</label>
+                      <strong class="slider-val" id="set-threads-quark-label">256</strong>
+                    </div>
+                    <input id="set-threads-quark" type="range" min="16" max="512" step="16" class="range-slider">
+                  </div>
+                  <div class="slider-row">
+                    <div class="slider-head">
+                      <label for="set-threads-uc">UC 网盘单任务并发连接</label>
+                      <strong class="slider-val" id="set-threads-uc-label">256</strong>
+                    </div>
+                    <input id="set-threads-uc" type="range" min="16" max="512" step="16" class="range-slider">
+                  </div>
+                  <div class="slider-row">
+                    <div class="slider-head">
+                      <label for="set-threads-aliyun">阿里云盘单任务并发连接</label>
+                      <strong class="slider-val" id="set-threads-aliyun-label">64</strong>
+                    </div>
+                    <input id="set-threads-aliyun" type="range" min="4" max="64" step="4" class="range-slider">
+                  </div>
+                  <div class="slider-row">
+                    <div class="slider-head">
+                      <label for="set-threads-xunlei">迅雷云盘单任务并发连接 <span class="muted">（防单 IP 503 建议 ≤16）</span></label>
+                      <strong class="slider-val" id="set-threads-xunlei-label">16</strong>
+                    </div>
+                    <input id="set-threads-xunlei" type="range" min="2" max="16" step="2" class="range-slider">
+                  </div>
+                </div>
+
+                <div class="form-row-inline">
+                  <div>
+                    <label for="set-concurrent" class="row-label">同时下载任务数</label>
+                    <div class="muted">允许并行调度 1 ~ 16 个文件</div>
+                  </div>
+                  <input id="set-concurrent" type="number" min="1" max="16" class="input input-num">
+                </div>
+              </div>
+
+              <div class="card form-card">
+                <div class="card-head">
+                  <h3>下载目录与行为</h3>
+                </div>
+                <div class="form-row">
+                  <label for="set-outdir">保存目录</label>
+                  <div class="inline-field">
+                    <input id="set-outdir" type="text" class="input flex-1">
+                    <button type="button" class="btn btn-sm btn-secondary" id="btn-settings-open-dir">
+                      <svg class="ico"><use href="#icon-folder"/></svg>
+                      <span>打开</span>
+                    </button>
+                  </div>
+                </div>
+
+                <label class="toggle-row">
+                  <div class="toggle-text">
+                    <span class="row-label">自动清理临时转存副本</span>
+                    <span class="muted">下载完成或取消后清理网盘 <code>/GeZi</code> 中间副本</span>
+                  </div>
+                  <span class="toggle-switch">
+                    <input id="set-autoclean" type="checkbox">
+                    <span class="toggle-slider"></span>
+                  </span>
+                </label>
+
+                <label class="toggle-row">
+                  <div class="toggle-text">
+                    <span class="row-label">严格哈希校验</span>
+                    <span class="muted">下载完成后核验 SHA-256 / SHA-1 / MD5 完整性</span>
+                  </div>
+                  <span class="toggle-switch">
+                    <input id="set-strictverify" type="checkbox">
+                    <span class="toggle-slider"></span>
+                  </span>
+                </label>
+
+                <label class="toggle-row">
+                  <div class="toggle-text">
+                    <span class="row-label">跟随系统代理</span>
+                    <span class="muted">默认直连避免代理干扰网盘 CDN 与 TLS 指纹</span>
+                  </div>
+                  <span class="toggle-switch">
+                    <input id="set-proxy" type="checkbox">
+                    <span class="toggle-slider"></span>
+                  </span>
+                </label>
+              </div>
+            </div>
+
+            <!-- 右列独立卡片栈 -->
+            <div class="settings-col">
+              <div class="card form-card">
+                <div class="card-head">
+                  <h3>外观主题</h3>
+                  <span class="muted">即时生效并同步保存到配置文件</span>
+                </div>
+                <div class="segmented seg-sliding theme-picker" id="theme-switch" role="radiogroup" aria-label="外观主题">
+                  <div class="seg-thumb" aria-hidden="true"></div>
+                  <button type="button" class="seg-btn theme-btn" data-theme-opt="light">浅色</button>
+                  <button type="button" class="seg-btn theme-btn" data-theme-opt="dark">深色</button>
+                  <button type="button" class="seg-btn theme-btn active" data-theme-opt="system">跟随系统</button>
+                </div>
+              </div>
+
+              <div class="card log-card">
+                <div class="panel-toolbar log-toolbar">
+                  <h3>运行日志 <span class="badge badge-muted">已自动脱敏</span></h3>
+                  <div class="toolbar-right">
+                    <select id="log-level-filter" class="input input-sm">
+                      <option value="ALL">全部</option>
+                      <option value="INFO">INFO</option>
+                      <option value="WARN">WARN</option>
+                      <option value="ERROR">ERROR</option>
+                    </select>
+                    <input id="log-search" type="search" class="input input-sm log-search-input" placeholder="过滤关键词…">
+                    <button type="button" class="icon-btn" id="btn-copy-logs" title="复制日志" aria-label="复制日志">
+                      <svg class="ico"><use href="#icon-copy"/></svg>
+                    </button>
+                    <button type="button" class="icon-btn" id="btn-clear-logs" title="清空日志" aria-label="清空日志">
+                      <svg class="ico"><use href="#icon-trash"/></svg>
+                    </button>
+                  </div>
+                </div>
+                <div class="log-console" id="log-console"></div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 4. 登录页（四网盘账号与容量状态管理） -->
+        <section class="view" id="view-accounts">
+          <header class="view-header">
+            <div class="pan-bar" id="account-pan-tabs">
+              <button type="button" class="pan-chip active" data-acc-pan="quark">
+                <span class="chip-dot" data-acc-dot="quark"></span>夸克网盘
+                <span class="chip-tag" data-acc-count="quark">0</span>
+              </button>
+              <button type="button" class="pan-chip" data-acc-pan="uc">
+                <span class="chip-dot" data-acc-dot="uc"></span>UC网盘
+                <span class="chip-tag" data-acc-count="uc">0</span>
+              </button>
+              <button type="button" class="pan-chip" data-acc-pan="aliyun">
+                <span class="chip-dot" data-acc-dot="aliyun"></span>阿里云盘
+                <span class="chip-tag" data-acc-count="aliyun">0</span>
+              </button>
+              <button type="button" class="pan-chip" data-acc-pan="xunlei">
+                <span class="chip-dot" data-acc-dot="xunlei"></span>迅雷云盘
+                <span class="chip-tag" data-acc-count="xunlei">0</span>
+              </button>
+            </div>
+            <div class="header-actions" id="account-header-actions">
+              <button type="button" class="btn btn-solid btn-sm" id="btn-open-qr-login">App 扫码登录</button>
+              <button type="button" class="btn btn-solid btn-sm hidden" id="btn-open-xl-sms">手机号短信登录</button>
+              <button type="button" class="btn btn-secondary btn-sm hidden" id="btn-open-xl-pwd">账号密码登录</button>
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-open-cookie-login">粘贴凭据登录</button>
+              <button type="button" class="btn btn-ghost btn-sm" id="btn-validate-primary">校验当前账号</button>
+            </div>
+          </header>
+
+          <!-- 主账号状态与三段变色容量条 -->
+          <div class="card account-hero" id="account-hero">
+            <div class="account-hero-left">
+              <div class="avatar-circle avatar-lg" id="account-hero-avatar">?</div>
+              <div class="account-hero-info">
+                <div class="account-hero-title-row">
+                  <h3 id="account-panel-title">夸克网盘账号</h3>
+                  <span class="badge badge-muted" id="account-hero-status">未登录</span>
+                </div>
+                <p class="muted" id="account-panel-desc"></p>
+              </div>
+            </div>
+            <div class="account-hero-cap">
+              <div class="cap-label-row">
+                <span class="muted">网盘容量</span>
+                <span class="cap-value" id="account-space-badge">未登录</span>
+              </div>
+              <div class="cap-bar"><div class="cap-bar-fill" id="account-cap-fill" style="width:0%"></div></div>
+            </div>
+          </div>
+
+          <div class="card account-section">
+            <div class="section-head">
+              <h3>已保存账号</h3>
+              <span class="muted">AES-256-GCM 本地独立隔离加密（0600）</span>
+            </div>
+            <div class="account-grid" id="active-pan-account-list">
+              <div class="empty-cell">暂无已保存账号</div>
+            </div>
+          </div>
+
+          <div class="card account-section">
+            <div class="section-head">
               <h3>四网盘状态总览</h3>
-              <p class="muted">各网盘凭据按独立物理目录加密隔离存储，切换某一家账号互不影响其他三家</p>
+              <span class="muted">点击卡片可快速切换对应网盘管理</span>
+            </div>
+            <div class="pan-reserved-grid" id="pan-overview-grid"></div>
+          </div>
+        </section>
+
+        <!-- 5. 关于页（独立 5 号页：120px 品牌横幅 + 4 格指标条 + 双列教程/致谢 + 全宽免责声明） -->
+        <section class="view" id="view-about">
+          <div class="about-stack">
+            <!-- ① 120px 品牌横幅 -->
+            <div class="card about-banner">
+              <img src="/assets/logo.png" alt="鸽子下载 Logo" class="about-banner-logo">
+              <div class="about-banner-copy">
+                <div class="about-banner-title-row">
+                  <h2>鸽子下载</h2>
+                  <span class="badge badge-info" id="about-version">v2.4.4</span>
+                </div>
+                <p class="about-banner-sub">多网盘高并发多线程下载器 · 纯 Go 零依赖跨平台引擎与离线内嵌 WebUI</p>
+              </div>
+            </div>
+
+            <!-- ② 4 格指标条 -->
+            <div class="about-metrics">
+              <div class="card about-metric-cell">
+                <span class="about-metric-label">版本</span>
+                <strong class="about-metric-val" id="about-metric-version">v2.4.4</strong>
+              </div>
+              <div class="card about-metric-cell">
+                <span class="about-metric-label">作者与移植</span>
+                <strong class="about-metric-val">Yi Yuan · east90</strong>
+              </div>
+              <div class="card about-metric-cell">
+                <span class="about-metric-label">开源协议</span>
+                <strong class="about-metric-val">GNU AGPL-3.0</strong>
+              </div>
+              <div class="card about-metric-cell">
+                <span class="about-metric-label">隐私承诺</span>
+                <strong class="about-metric-val">无广告 · 无遥测</strong>
+              </div>
+            </div>
+
+            <!-- ③ 双列卡片：使用教程 + 开源致谢 -->
+            <div class="about-two-col">
+              <div class="card about-col-card">
+                <h3>使用教程</h3>
+                <ol class="about-steps">
+                  <li><strong>登录账号</strong>：在「登录」页通过 App 扫码、手机号短信或粘贴 Cookie/Token 接入夸克、UC、阿里云盘或迅雷云盘，凭据按网盘隔离以 AES-256-GCM 加密保存在本地。</li>
+                  <li><strong>解析或浏览</strong>：在「下载」页粘贴任意四网盘分享链接（或拖入 / <code>Cmd+V</code> 粘贴二维码截图），或切至「我的网盘」浏览自有目录。</li>
+                  <li><strong>批量与右键</strong>：支持 <kbd>Shift</kbd> 连选文件与 <kbd>右键</kbd> 菜单快速触发智能下载、免转存下载、收藏或导出 aria2c / Motrix / curl 直链。</li>
+                  <li><strong>并发与续传</strong>：在「任务」页按网盘与批次折叠查看 64 车道实时进度，支持跨重启断点续传与本机 VLC 边下边播。</li>
+                </ol>
+              </div>
+
+              <div class="card about-col-card">
+                <h3>开源致谢与源码</h3>
+                <p class="about-prose">
+                  GeZi-Web 移植并重构自开源项目 <strong>GeZi-downloader</strong>（Copyright © 2026 Yi Yuan），基于纯 Go 标准库（零第三方依赖、零外部 CDN）跨平台重写，覆盖 macOS、Linux 与 NAS Docker 环境。
+                </p>
+                <p class="about-prose">
+                  本软件遵循 <strong>GNU Affero General Public License v3.0 (AGPL-3.0)</strong> 发布，任何修改或基于网络提供的衍生服务均需依据 AGPL-3.0 开放对应源代码（详见仓库根目录 <code>LICENSE</code> 与 <code>NOTICE.md</code>）。
+                </p>
+                <div class="about-links-list">
+                  <a class="about-link-item" href="https://github.com/east90/gezi-download-webui" target="_blank" rel="noopener noreferrer">
+                    <span>本项目源码 · east90/gezi-download-webui</span>
+                    <svg class="ico"><use href="#icon-external"/></svg>
+                  </a>
+                  <a class="about-link-item" href="https://github.com/huaotem-bot/GeZi-downloader" target="_blank" rel="noopener noreferrer">
+                    <span>上游项目 · huaotem-bot/GeZi-downloader</span>
+                    <svg class="ico"><use href="#icon-external"/></svg>
+                  </a>
+                  <a class="about-link-item" href="https://www.gnu.org/licenses/agpl-3.0.html" target="_blank" rel="noopener noreferrer">
+                    <span>GNU AGPL-3.0 开源许可协议全文</span>
+                    <svg class="ico"><use href="#icon-external"/></svg>
+                  </a>
+                </div>
+              </div>
+            </div>
+
+            <!-- ④ 全宽免责声明栏 -->
+            <div class="card about-disclaimer-bar">
+              <strong>免责声明</strong>：本软件按“现状”提供，不附带任何明示或暗示的担保。本工具仅供个人学习、技术研究及个人合法网盘数据高速备份使用，请严格遵守各网盘平台服务条款与当地法律法规，严禁用于商业盈利或任何违法违规用途。
             </div>
           </div>
-          <div class="pan-reserved-grid" id="pan-overview-grid"></div>
-        </div>
-      </section>
+        </section>
 
-      <!-- 5. 设置与日志页 -->
-      <section class="view" id="view-settings">
-        <header class="view-header">
-          <h2 class="view-title">设置与运行日志</h2>
-          <div class="header-actions">
-            <button class="btn btn-primary" id="btn-save-settings">保存设置</button>
-          </div>
-        </header>
-
-        <div class="settings-grid">
-          <div class="card form-card">
-            <h3>下载与性能设置</h3>
-            <div class="form-row">
-              <label for="set-outdir">下载保存目录</label>
-              <div class="inline-field">
-                <input id="set-outdir" type="text" class="input flex-1">
-                <button class="btn btn-sm btn-ghost" id="btn-settings-open-dir" type="button">打开</button>
-              </div>
-            </div>
-
-            <div class="form-row">
-              <label for="set-concurrent">同时下载任务数 (1~16)</label>
-              <input id="set-concurrent" type="number" min="1" max="16" class="input input-num">
-            </div>
-
-            <div class="form-row">
-              <label>性能档位天花板</label>
-              <div class="tier-picker" id="tier-picker">
-                <button type="button" class="tier-btn tier-0" data-tier="0">
-                  <strong>标准</strong><span>最高 512 路</span>
-                </button>
-                <button type="button" class="tier-btn tier-1" data-tier="1">
-                  <strong>输出</strong><span>最高 1024 路</span>
-                </button>
-                <button type="button" class="tier-btn tier-2" data-tier="2">
-                  <strong>超载</strong><span>最高 3000 路</span>
-                </button>
-              </div>
-            </div>
-
-            <div class="pan-slider-group">
-              <div class="form-row">
-                <label for="set-threads-quark">夸克单任务并发连接数：<strong id="set-threads-quark-label">256</strong></label>
-                <input id="set-threads-quark" type="range" min="16" max="512" step="16" class="range-slider">
-              </div>
-              <div class="form-row">
-                <label for="set-threads-uc">UC 网盘单任务并发连接数：<strong id="set-threads-uc-label">256</strong></label>
-                <input id="set-threads-uc" type="range" min="16" max="512" step="16" class="range-slider">
-              </div>
-              <div class="form-row">
-                <label for="set-threads-aliyun">阿里云盘单任务并发连接数：<strong id="set-threads-aliyun-label">64</strong></label>
-                <input id="set-threads-aliyun" type="range" min="4" max="64" step="4" class="range-slider">
-              </div>
-              <div class="form-row">
-                <label for="set-threads-xunlei">迅雷云盘单任务并发连接数：<strong id="set-threads-xunlei-label">16</strong> <span class="muted">（防单 IP 503 建议 ≤16）</span></label>
-                <input id="set-threads-xunlei" type="range" min="2" max="16" step="2" class="range-slider">
-              </div>
-            </div>
-
-            <div class="switch-row">
-              <label>
-                <input id="set-autoclean" type="checkbox">
-                <span>下载完成/取消后自动清理网盘 <code>/GeZi</code> 临时转存副本</span>
-              </label>
-            </div>
-            <div class="switch-row">
-              <label>
-                <input id="set-strictverify" type="checkbox">
-                <span>严格哈希校验（下载完成后计算 SHA-256 / SHA-1 / MD5）</span>
-              </label>
-            </div>
-            <div class="switch-row">
-              <label>
-                <input id="set-proxy" type="checkbox">
-                <span>跟随系统代理（默认关闭直连，避免代理软件干扰 TLS 指纹）</span>
-              </label>
-            </div>
-          </div>
-
-          <div class="card log-card">
-            <div class="panel-toolbar">
-              <h3>运行日志（已自动脱敏）</h3>
-              <div class="toolbar-right">
-                <select id="log-level-filter" class="input input-sm">
-                  <option value="ALL">全部级别</option>
-                  <option value="INFO">INFO</option>
-                  <option value="WARN">WARN</option>
-                  <option value="ERROR">ERROR</option>
-                </select>
-                <input id="log-search" type="search" class="input input-sm" placeholder="过滤关键词…">
-                <button class="btn btn-sm btn-ghost" id="btn-copy-logs">复制</button>
-                <button class="btn btn-sm btn-ghost" id="btn-clear-logs">清空</button>
-              </div>
-            </div>
-            <div class="log-console" id="log-console"></div>
+        <!-- 底部居中悬浮灵动岛（1:1 复刻 MainWindow.Island.cs） -->
+        <div class="island-host" id="island" aria-live="polite">
+          <div class="island-pill" id="island-pill">
+            <span class="island-dot" id="island-dot"></span>
+            <span class="island-text" id="island-text"></span>
+            <button type="button" class="island-action hidden" id="island-action"></button>
           </div>
         </div>
+      </main>
+    </div>
+  </div>
 
-        <div class="card about-card" id="about-license-card">
-          <div class="about-head">
-            <div class="about-title-group">
-              <h3>关于 GeZi-Web 与开源许可</h3>
-              <span class="badge badge-info" id="about-version">v2.4.4</span>
-              <span class="badge badge-ok">GNU AGPL-3.0</span>
-            </div>
-            <div class="about-links">
-              <a class="about-link" href="https://github.com/east90/gezi-download-webui" target="_blank" rel="noopener noreferrer">本项目源码 (GitHub) ↗</a>
-              <a class="about-link" href="https://www.gnu.org/licenses/agpl-3.0.html" target="_blank" rel="noopener noreferrer">GNU AGPL-3.0 许可全文 ↗</a>
-              <a class="about-link" href="https://github.com/huaotem-bot/GeZi-downloader" target="_blank" rel="noopener noreferrer">上游项目 GeZi-downloader ↗</a>
-            </div>
-          </div>
-          <p class="about-text">
-            GeZi-Web 移植并重构自开源项目 <strong>GeZi-downloader</strong>（Copyright © 2026 Yi Yuan），使用纯 Go 标准库（零第三方依赖）与离线内嵌 WebUI 全新跨平台重写。本软件遵循 <strong>GNU Affero General Public License v3.0 (AGPL-3.0)</strong> 开源许可协议发布，按“现状”提供，不附带任何明示或暗示的担保（详见源码根目录 <code>LICENSE</code> 与 <code>NOTICE.md</code>）。
-          </p>
-          <p class="muted about-disclaimer">
-            免责声明：本工具仅供个人学习、技术研究与个人合法网盘数据备份使用，请严格遵守各网盘服务条款及相关法律法规，严禁用于商业或任何非法用途。
-          </p>
+  <!-- 通用右键上下文菜单 -->
+  <div class="ctx-menu hidden" id="ctx-menu" role="menu"></div>
+
+  <!-- 模态框：收藏夹 -->
+  <div class="modal-backdrop hidden" id="modal-favorites">
+    <div class="modal modal-lg">
+      <div class="modal-header">
+        <div class="modal-title-group">
+          <svg class="ico"><use href="#icon-star"/></svg>
+          <h3>收藏夹</h3>
         </div>
-      </section>
-    </main>
+        <div class="modal-header-right">
+          <button type="button" class="btn btn-sm btn-secondary" id="btn-probe-favorites">批量检测有效性</button>
+          <button type="button" class="modal-close" data-close-modal="modal-favorites" aria-label="关闭">
+            <svg class="ico"><use href="#icon-close"/></svg>
+          </button>
+        </div>
+      </div>
+      <div class="modal-body modal-scroll">
+        <div class="list-card" id="favorites-list">
+          <div class="empty-cell">暂无收藏条目</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 模态框：解析历史 -->
+  <div class="modal-backdrop hidden" id="modal-share-history">
+    <div class="modal modal-lg">
+      <div class="modal-header">
+        <div class="modal-title-group">
+          <svg class="ico"><use href="#icon-history"/></svg>
+          <h3>解析历史</h3>
+        </div>
+        <div class="modal-header-right">
+          <button type="button" class="btn btn-sm btn-ghost" id="btn-clear-share-history">清空历史</button>
+          <button type="button" class="modal-close" data-close-modal="modal-share-history" aria-label="关闭">
+            <svg class="ico"><use href="#icon-close"/></svg>
+          </button>
+        </div>
+      </div>
+      <div class="modal-body modal-scroll">
+        <div class="list-card" id="share-history-list">
+          <div class="empty-cell">暂无解析历史</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 模态框：下载历史 -->
+  <div class="modal-backdrop hidden" id="modal-dl-history">
+    <div class="modal modal-lg">
+      <div class="modal-header">
+        <div class="modal-title-group">
+          <svg class="ico"><use href="#icon-history"/></svg>
+          <h3>下载历史</h3>
+        </div>
+        <div class="modal-header-right">
+          <button type="button" class="btn btn-sm btn-ghost" id="btn-clear-dl-history">清空历史</button>
+          <button type="button" class="modal-close" data-close-modal="modal-dl-history" aria-label="关闭">
+            <svg class="ico"><use href="#icon-close"/></svg>
+          </button>
+        </div>
+      </div>
+      <div class="modal-body modal-scroll">
+        <div class="list-card" id="dl-history-list">
+          <div class="empty-cell">暂无下载历史</div>
+        </div>
+      </div>
+    </div>
   </div>
 
   <!-- 模态框：夸克 / 阿里云盘 扫码登录 -->
@@ -442,12 +865,17 @@
     <div class="modal modal-sm">
       <div class="modal-header">
         <h3 id="modal-qr-title">App 扫码登录</h3>
-        <button class="modal-close" data-close-modal="modal-qr">✕</button>
+        <button type="button" class="modal-close" data-close-modal="modal-qr" aria-label="关闭">
+          <svg class="ico"><use href="#icon-close"/></svg>
+        </button>
       </div>
       <div class="modal-body qr-modal-body">
         <div class="qr-stage-box" id="qr-svg-box">正在申请登录二维码…</div>
         <div class="qr-status-pill" id="qr-status-text">请使用手机 App 扫一扫</div>
-        <button class="btn btn-ghost btn-sm" id="btn-qr-refresh">刷新二维码</button>
+        <button type="button" class="btn btn-ghost btn-sm" id="btn-qr-refresh">
+          <svg class="ico ico-fill"><use href="#icon-refresh"/></svg>
+          <span>刷新二维码</span>
+        </button>
       </div>
     </div>
   </div>
@@ -457,13 +885,18 @@
     <div class="modal">
       <div class="modal-header">
         <h3 id="modal-cookie-title">粘贴凭据登录</h3>
-        <button class="modal-close" data-close-modal="modal-cookie">✕</button>
+        <button type="button" class="modal-close" data-close-modal="modal-cookie" aria-label="关闭">
+          <svg class="ico"><use href="#icon-close"/></svg>
+        </button>
       </div>
       <div class="modal-body">
         <p class="muted tip-text" id="modal-cookie-guide"></p>
         <div class="snippet-box hidden" id="modal-cookie-snippet-box">
           <code class="snippet-code" id="modal-cookie-snippet"></code>
-          <button type="button" class="btn btn-sm btn-ghost" id="btn-copy-snippet">复制控制台命令</button>
+          <button type="button" class="btn btn-sm btn-ghost" id="btn-copy-snippet">
+            <svg class="ico"><use href="#icon-copy"/></svg>
+            <span>复制命令</span>
+          </button>
         </div>
         <textarea id="cookie-input" class="textarea mono" rows="5" placeholder="粘贴对应网盘的 Cookie / Token / JSON…"></textarea>
         <div class="form-row mt-8">
@@ -472,8 +905,8 @@
         </div>
       </div>
       <div class="modal-footer">
-        <button class="btn btn-ghost" data-close-modal="modal-cookie">取消</button>
-        <button class="btn btn-primary" id="btn-submit-cookie">校验并保存</button>
+        <button type="button" class="btn btn-ghost" data-close-modal="modal-cookie">取消</button>
+        <button type="button" class="btn btn-solid" id="btn-submit-cookie">校验并保存</button>
       </div>
     </div>
   </div>
@@ -483,7 +916,9 @@
     <div class="modal modal-sm">
       <div class="modal-header">
         <h3>迅雷云盘 · 手机号短信登录</h3>
-        <button class="modal-close" data-close-modal="modal-xunlei-sms">✕</button>
+        <button type="button" class="modal-close" data-close-modal="modal-xunlei-sms" aria-label="关闭">
+          <svg class="ico"><use href="#icon-close"/></svg>
+        </button>
       </div>
       <div class="modal-body">
         <div class="alert-box hidden" id="xl-sms-verify-alert">
@@ -507,8 +942,8 @@
         </div>
       </div>
       <div class="modal-footer">
-        <button class="btn btn-ghost" data-close-modal="modal-xunlei-sms">取消</button>
-        <button class="btn btn-primary" id="btn-xl-sms-verify">验证并登录</button>
+        <button type="button" class="btn btn-ghost" data-close-modal="modal-xunlei-sms">取消</button>
+        <button type="button" class="btn btn-solid" id="btn-xl-sms-verify">验证并登录</button>
       </div>
     </div>
   </div>
@@ -518,7 +953,9 @@
     <div class="modal modal-sm">
       <div class="modal-header">
         <h3>迅雷云盘 · 账号密码登录</h3>
-        <button class="modal-close" data-close-modal="modal-xunlei-pwd">✕</button>
+        <button type="button" class="modal-close" data-close-modal="modal-xunlei-pwd" aria-label="关闭">
+          <svg class="ico"><use href="#icon-close"/></svg>
+        </button>
       </div>
       <div class="modal-body">
         <div class="alert-box hidden" id="xl-pwd-verify-alert">
@@ -539,8 +976,8 @@
         </div>
       </div>
       <div class="modal-footer">
-        <button class="btn btn-ghost" data-close-modal="modal-xunlei-pwd">取消</button>
-        <button class="btn btn-primary" id="btn-xl-pwd-submit">登录</button>
+        <button type="button" class="btn btn-ghost" data-close-modal="modal-xunlei-pwd">取消</button>
+        <button type="button" class="btn btn-solid" id="btn-xl-pwd-submit">登录</button>
       </div>
     </div>
   </div>
@@ -550,16 +987,18 @@
     <div class="modal modal-lg">
       <div class="modal-header">
         <h3>导出直链</h3>
-        <button class="modal-close" data-close-modal="modal-export">✕</button>
+        <button type="button" class="modal-close" data-close-modal="modal-export" aria-label="关闭">
+          <svg class="ico"><use href="#icon-close"/></svg>
+        </button>
       </div>
       <div class="modal-body">
         <div class="export-bar">
           <div class="segmented" id="export-format-bar">
-            <button class="seg-btn active" data-fmt="plain">纯直链</button>
-            <button class="seg-btn" data-fmt="labeled">带文件名</button>
-            <button class="seg-btn" data-fmt="curl">curl</button>
-            <button class="seg-btn" data-fmt="aria2c">aria2c</button>
-            <button class="seg-btn" data-fmt="motrix">Motrix</button>
+            <button type="button" class="seg-btn active" data-fmt="plain">纯直链</button>
+            <button type="button" class="seg-btn" data-fmt="labeled">带文件名</button>
+            <button type="button" class="seg-btn" data-fmt="curl">curl</button>
+            <button type="button" class="seg-btn" data-fmt="aria2c">aria2c</button>
+            <button type="button" class="seg-btn" data-fmt="motrix">Motrix</button>
           </div>
           <label class="inline-check">
             <input type="checkbox" id="export-redact">
@@ -569,14 +1008,14 @@
         <textarea id="export-output" class="textarea mono" rows="12" readonly></textarea>
       </div>
       <div class="modal-footer">
-        <button class="btn btn-ghost" data-close-modal="modal-export">关闭</button>
-        <button class="btn btn-primary" id="btn-copy-export">一键复制</button>
+        <button type="button" class="btn btn-ghost" data-close-modal="modal-export">关闭</button>
+        <button type="button" class="btn btn-solid" id="btn-copy-export">
+          <svg class="ico"><use href="#icon-copy"/></svg>
+          <span>一键复制</span>
+        </button>
       </div>
     </div>
   </div>
-
-  <!-- Toast 提示栈 -->
-  <div class="toast-stack" id="toast-stack"></div>
 
   <script src="/assets/app.js"></script>
 </body>

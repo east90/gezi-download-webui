@@ -72,6 +72,8 @@ type TaskResolver interface {
 // TaskRecord 是持久化到 <dataDir>/tasks.json 并通过 API/SSE 输出的完整任务状态。
 type TaskRecord struct {
 	ID           string             `json:"id"`
+	GroupID      string             `json:"group_id,omitempty"`
+	GroupName    string             `json:"group_name,omitempty"`
 	Name         string             `json:"name"`
 	Dest         string             `json:"dest"`
 	RelDir       string             `json:"rel_dir,omitempty"`
@@ -109,6 +111,8 @@ type TaskRecord struct {
 
 // EnqueueRequest 描述一次任务入队请求。
 type EnqueueRequest struct {
+	GroupID      string // 可选批次分组 ID（同一次提交的文件共享同一批次）
+	GroupName    string // 可选批次显示名（用于任务页二维折叠分组）
 	Name         string
 	RelDir       string // 可选相对子目录（安全拼接在 OutDir 下）
 	OutDir       string // 可选覆盖输出目录（留空取 Settings.OutDir）
@@ -370,6 +374,8 @@ func (s *Scheduler) Enqueue(req EnqueueRequest) (TaskRecord, error) {
 	now := time.Now().UTC()
 	rec := &TaskRecord{
 		ID:           newTaskID(),
+		GroupID:      strings.TrimSpace(req.GroupID),
+		GroupName:    strings.TrimSpace(req.GroupName),
 		Name:         finalName,
 		Dest:         dest,
 		RelDir:       req.RelDir,

@@ -1,4 +1,4 @@
-/* GeZi-Web —— 零依赖原生 ES6 四网盘前端交互引擎 */
+/* GeZi-Web —— 零依赖原生 ES6 四网盘前端交互引擎（1:1 复刻上游 WPF 视觉与交互） */
 (function () {
   'use strict';
 
@@ -58,11 +58,16 @@
     return { accounts: [], primary: null, space: { total: 0, used: 0 } };
   }
 
+  const urlParams = new URLSearchParams(window.location.search);
+  const isMiniView = urlParams.get('view') === 'mini';
+  const isDesktopShell = urlParams.get('shell') === 'desktop' || !!window.__GEZI_DESKTOP__;
+
   const state = {
     version: '',
     platform: { vlc_available: false, can_reveal: false },
     settings: null,
     pans: [],
+    maximized: false,
     accountsByPan: {
       quark: emptyPanSummary(),
       uc: emptyPanSummary(),
@@ -92,10 +97,12 @@
       lastClickIdx: -1,
     },
 
-    // 任务状态
+    // 任务状态与二维折叠状态
     tasks: new Map(), // id -> TaskRecord
     taskOrder: [],
     taskFilter: 'all',
+    collapsedPans: new Set(),
+    collapsedGroups: new Set(),
 
     // 收藏与历史
     favorites: [],
@@ -126,6 +133,11 @@
     return /^https?:\/\//i.test(s) ? s : '';
   }
 
+  function svgIcon(name, extraCls = '') {
+    const cls = name === 'refresh' ? `ico ico-fill ${extraCls}` : `ico ${extraCls}`;
+    return `<svg class="${cls.trim()}" aria-hidden="true"><use href="#icon-${name}"/></svg>`;
+  }
+
   function panName(kind) {
     return PAN_META[kind]?.name || kind || '网盘';
   }
@@ -133,6 +145,32 @@
   function panBadgeHTML(kind) {
     const k = PAN_META[kind] ? kind : 'quark';
     return `<span class="pan-badge pan-${k}">${esc(panName(k))}</span>`;
+  }
+
+  function avatarTintClass(seed) {
+    const s = String(seed || 'gezi');
+    let h = 0;
+    for (let i = 0; i < s.length; i++) {
+      h = ((h << 5) - h + s.charCodeAt(i)) | 0;
+    }
+    return `avatar-tint-${Math.abs(h) % 5}`;
+  }
+
+  function renderAvatarInner(avatarUrl, label, fallbackShort) {
+    const safeAv = safeHttpUrl(avatarUrl);
+    const ch = esc((label || fallbackShort || '?').slice(0, 1).toUpperCase());
+    if (safeAv) {
+      return `<img src="${esc(safeAv)}" alt="" onerror="this.remove()">`;
+    }
+    return ch;
+  }
+
+  function capacityClass(used, total) {
+    if (!total || total <= 0) return 'cap-low';
+    const ratio = used / total;
+    if (ratio >= 0.9) return 'cap-high';
+    if (ratio >= 0.7) return 'cap-mid';
+    return 'cap-low';
   }
 
   function buildShareURL(kind, shareId) {
@@ -161,13 +199,190 @@
     return /\.(mp4|m4v|mov|mkv|avi|webm|flv|ts)$/i.test(name || '');
   }
 
-  function toast(msg, kind = 'info') {
-    const stack = $('toast-stack');
-    const el = document.createElement('div');
-    el.className = `toast ${kind}`;
-    el.textContent = msg;
-    stack.appendChild(el);
-    setTimeout(() => el.remove(), 3800);
+  function fileIconHTML(entry) {
+    if (entry && entry.is_dir) return svgIcon('folder', 'file-ico is-dir');
+    const name = String(entry?.name || '');
+    if (isVideoName(name)) return svgIcon('file-video', 'file-ico is-video');
+    if (/\.(png|jpe?g|gif|webp|bmp|svg|heic|avif|ico)$/i.test(name)) return svgIcon('file-image', 'file-ico is-image');
+    if (/\.(mp3|flac|wav|aac|ogg|m4a|wma|ape|opus)$/i.test(name)) return svgIcon('file-audio', 'file-ico is-audio');
+    if (/\.(zip|rar|7z|tar|gz|bz2|xz|tgz|iso|dmg)$/i.test(name)) return svgIcon('file-archive', 'file-ico is-archive');
+    if (/\.(pdf|docx?|xlsx?|pptx?|txt|md|epub|csv)$/i.test(name)) return svgIcon('file-doc', 'file-ico');
+    if (/\.(js|ts|jsx|tsx|go|py|rs|java|c|cpp|h|cs|html|css|json|ya?ml|xml|sh|sql|xaml)$/i.test(name)) return svgIcon('file-code', 'file-ico is-code');
+    return svgIcon('file', 'file-ico');
+  }
+
+  // ---------------- 桌面壳桥接（兼容未来 WebView2 / WKWebView / WebKitGTK） ----------------
+
+  function postDesktopAction(action, payload) {
+    if (window.__GEZI_DESKTOP__ && typeof window.__GEZI_DESKTOP__.windowAction === 'function') {
+      window.__GEZI_DESKTOP__.windowAction(action, payload || {});
+      return true;
+    }
+    if (window.parent && window.parent !== window) {
+      window.parent.postMessage({ type: 'gezi-desktop-action', action, payload: payload || {} }, '*');
+      return true;
+    }
+    return false;
+  }
+
+  function initShellMode() {
+    if (isDesktopShell) {
+      document.body.classList.add('desktop-shell');
+    }
+    if (isMiniView) {
+      document.body.classList.add('mini-mode');
+      $('mini-shell')?.classList.remove('hidden');
+    }
+    window.addEventListener('message', (ev) => {
+      const d = ev.data;
+      if (!d || typeof d !== 'object') return;
+      if (d.type === 'gezi-window-state' && typeof d.maximized === 'boolean') {
+        state.maximized = d.maximized;
+        const useEl = $('tb-max-ico')?.querySelector('use');
+        if (useEl) useEl.setAttribute('href', state.maximized ? '#icon-restore' : '#icon-maximize');
+      }
+    });
+  }
+
+  // ---------------- 底部居中悬浮灵动岛（1:1 复刻 MainWindow.Island.cs） ----------------
+
+  const island = (() => {
+    let timer = null;
+    let hovering = false;
+    let pendingDuration = 0;
+    let actionHandler = null;
+    let accCount = 0;
+    let accBytes = 0;
+    let mode = 'idle'; // idle | notice | stage | enqueue
+
+    function clearTimer() {
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+    }
+
+    function scheduleHide(ms) {
+      clearTimer();
+      pendingDuration = ms;
+      if (!ms || ms <= 0 || hovering) return;
+      timer = setTimeout(() => {
+        hide();
+      }, ms);
+    }
+
+    function render(text, kind, actionText, onAction) {
+      const host = $('island');
+      const pill = $('island-pill');
+      const textEl = $('island-text');
+      const actEl = $('island-action');
+      if (!host || !pill || !textEl || !actEl) return;
+
+      pill.className = 'island-pill' + (kind ? ` kind-${kind}` : '');
+      textEl.textContent = text;
+      actionHandler = typeof onAction === 'function' ? onAction : null;
+      if (actionText && actionHandler) {
+        actEl.textContent = actionText;
+        actEl.classList.remove('hidden');
+      } else {
+        actEl.classList.add('hidden');
+      }
+      host.classList.add('visible');
+    }
+
+    function show(text, opts = {}) {
+      mode = 'notice';
+      accCount = 0;
+      accBytes = 0;
+      const kind = opts.kind || 'info';
+      const duration = opts.duration !== undefined ? opts.duration : (kind === 'err' ? 2800 : 2000);
+      render(text, kind, opts.actionText || '', opts.onAction || null);
+      scheduleHide(duration);
+    }
+
+    function showStage(text) {
+      mode = 'stage';
+      accCount = 0;
+      accBytes = 0;
+      clearTimer();
+      pendingDuration = 0;
+      render(text, 'stage', '', null);
+    }
+
+    function enqueueBatch(count, bytes) {
+      const c = Number(count) || 0;
+      const b = Number(bytes) || 0;
+      if (mode !== 'enqueue') {
+        accCount = 0;
+        accBytes = 0;
+      }
+      mode = 'enqueue';
+      accCount += c;
+      accBytes += b;
+      const sizeStr = accBytes > 0 ? ` · ${fmtBytes(accBytes)}` : '';
+      render(
+        `已加入下载队列：${accCount} 个文件${sizeStr}`,
+        'ok',
+        '查看',
+        () => {
+          hide();
+          switchView('tasks');
+        }
+      );
+      scheduleHide(3600);
+    }
+
+    function showNeedLogin(kind, message) {
+      const target = PAN_META[kind] ? kind : state.accountTab;
+      show(message || `请先登录${panName(target)}账号`, {
+        kind: 'warn',
+        duration: 4200,
+        actionText: '去登录',
+        onAction: () => {
+          hide();
+          switchView('accounts');
+          selectAccountTab(target);
+        },
+      });
+    }
+
+    function hide() {
+      clearTimer();
+      pendingDuration = 0;
+      mode = 'idle';
+      accCount = 0;
+      accBytes = 0;
+      $('island')?.classList.remove('visible');
+    }
+
+    function init() {
+      const pill = $('island-pill');
+      const actEl = $('island-action');
+      if (pill) {
+        pill.addEventListener('mouseenter', () => {
+          hovering = true;
+          clearTimer();
+        });
+        pill.addEventListener('mouseleave', () => {
+          hovering = false;
+          if (pendingDuration > 0 && mode !== 'stage' && mode !== 'idle') {
+            scheduleHide(Math.min(pendingDuration, 1400));
+          }
+        });
+      }
+      if (actEl) {
+        actEl.addEventListener('click', (e) => {
+          e.stopPropagation();
+          if (actionHandler) actionHandler();
+        });
+      }
+    }
+
+    return { init, show, showStage, enqueueBatch, showNeedLogin, hide };
+  })();
+
+  function notify(msg, kind = 'info') {
+    island.show(msg, { kind });
   }
 
   async function api(method, path, body) {
@@ -192,7 +407,28 @@
     return data;
   }
 
-  // ---------------- 主题与导航 ----------------
+  // ---------------- 滑动指示器几何同步（分段器 / 档位 / 下划线） ----------------
+
+  function syncSlidingThumb(containerId, thumbSel, activeSel) {
+    const box = $(containerId);
+    if (!box) return;
+    const thumb = box.querySelector(thumbSel);
+    const active = box.querySelector(activeSel);
+    if (!thumb || !active) return;
+    if (active.offsetWidth <= 0) return;
+    const leftOffset = active.offsetLeft - parseFloat(getComputedStyle(box).paddingLeft || '0');
+    thumb.style.width = `${active.offsetWidth}px`;
+    thumb.style.transform = `translateX(${leftOffset}px)`;
+  }
+
+  function syncAllSliders() {
+    syncSlidingThumb('download-mode-switch', '.seg-thumb', '.seg-btn.active');
+    syncSlidingThumb('theme-switch', '.seg-thumb', '.theme-btn.active');
+    syncSlidingThumb('tier-picker', '.tier-thumb', '.tier-btn.active');
+    syncSlidingThumb('task-filter-bar', '.tab-underline', '.tab-btn.active');
+  }
+
+  // ---------------- 主题与 View Transition 圆形扩散动画 ----------------
 
   function applyTheme(theme) {
     const val = ['system', 'light', 'dark'].includes(theme) ? theme : 'system';
@@ -200,14 +436,113 @@
     document.querySelectorAll('.theme-btn').forEach((b) => {
       b.classList.toggle('active', b.dataset.themeOpt === val);
     });
+    requestAnimationFrame(() => syncSlidingThumb('theme-switch', '.seg-thumb', '.theme-btn.active'));
+  }
+
+  function switchThemeWithTransition(theme, triggerEvent) {
+    const reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (typeof document.startViewTransition !== 'function' || reduced) {
+      applyTheme(theme);
+      return;
+    }
+    let x = window.innerWidth / 2;
+    let y = window.innerHeight / 2;
+    if (triggerEvent && typeof triggerEvent.clientX === 'number' && triggerEvent.clientX > 0) {
+      x = triggerEvent.clientX;
+      y = triggerEvent.clientY;
+    } else if (triggerEvent && triggerEvent.currentTarget) {
+      const r = triggerEvent.currentTarget.getBoundingClientRect();
+      x = r.left + r.width / 2;
+      y = r.top + r.height / 2;
+    }
+    const maxRadius = Math.hypot(
+      Math.max(x, window.innerWidth - x),
+      Math.max(y, window.innerHeight - y)
+    );
+    const vt = document.startViewTransition(() => {
+      applyTheme(theme);
+    });
+    vt.ready.then(() => {
+      document.documentElement.animate(
+        {
+          clipPath: [
+            `circle(0px at ${x}px ${y}px)`,
+            `circle(${maxRadius}px at ${x}px ${y}px)`,
+          ],
+        },
+        {
+          duration: 420,
+          easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+          pseudoElement: '::view-transition-new(root)',
+        }
+      );
+    }).catch(() => {});
+  }
+
+  // ---------------- 导航切换与点击 Ripple 波纹 ----------------
+
+  function spawnNavRipple(btn, ev) {
+    const rect = btn.getBoundingClientRect();
+    const size = Math.max(rect.width, rect.height) * 2.1;
+    const x = (ev && typeof ev.clientX === 'number' ? ev.clientX - rect.left : rect.width / 2) - size / 2;
+    const y = (ev && typeof ev.clientY === 'number' ? ev.clientY - rect.top : rect.height / 2) - size / 2;
+    const span = document.createElement('span');
+    span.className = 'nav-ripple';
+    span.style.width = `${size}px`;
+    span.style.height = `${size}px`;
+    span.style.left = `${x}px`;
+    span.style.top = `${y}px`;
+    btn.appendChild(span);
+    const cleanup = () => span.remove();
+    span.addEventListener('animationend', cleanup, { once: true });
+    setTimeout(cleanup, 520);
   }
 
   function switchView(name) {
+    hideContextMenu();
     document.querySelectorAll('.nav-item').forEach((b) => b.classList.toggle('active', b.dataset.view === name));
     document.querySelectorAll('.view').forEach((v) => v.classList.toggle('active', v.id === 'view-' + name));
-    if (name === 'library') refreshLibrary();
     if (name === 'accounts') refreshAccounts(state.accountTab);
     if (name === 'settings') refreshLogs();
+    requestAnimationFrame(syncAllSliders);
+  }
+
+  // ---------------- 右键上下文菜单 ----------------
+
+  function hideContextMenu() {
+    const menu = $('ctx-menu');
+    if (!menu) return;
+    menu.classList.add('hidden');
+    menu.innerHTML = '';
+  }
+
+  function showContextMenu(x, y, items) {
+    const menu = $('ctx-menu');
+    if (!menu || !items.length) return;
+    menu.innerHTML = items.map((it, idx) => {
+      if (it.sep) return '<div class="ctx-sep"></div>';
+      const cls = ['ctx-item', it.danger ? 'danger' : ''].filter(Boolean).join(' ');
+      return `<button type="button" class="${cls}" data-ctx-idx="${idx}" ${it.disabled ? 'disabled' : ''} ${it.title ? `title="${esc(it.title)}"` : ''}>
+        ${it.icon ? svgIcon(it.icon) : ''}<span>${esc(it.label)}</span>
+      </button>`;
+    }).join('');
+    menu.classList.remove('hidden');
+
+    const pad = 8;
+    const mw = menu.offsetWidth || 180;
+    const mh = menu.offsetHeight || 160;
+    const left = Math.min(Math.max(pad, x), Math.max(pad, window.innerWidth - mw - pad));
+    const top = Math.min(Math.max(pad, y), Math.max(pad, window.innerHeight - mh - pad));
+    menu.style.left = `${left}px`;
+    menu.style.top = `${top}px`;
+
+    menu.onclick = (e) => {
+      const btn = e.target.closest('[data-ctx-idx]');
+      if (!btn || btn.disabled) return;
+      const item = items[Number(btn.dataset.ctxIdx)];
+      hideContextMenu();
+      if (item && typeof item.onClick === 'function') item.onClick();
+    };
   }
 
   // ---------------- 首屏加载与 SSE 实时事件 ----------------
@@ -225,9 +560,11 @@
       state.platform = data.platform || state.platform;
       state.settings = data.settings;
       state.pans = data.pans || [];
-      $('app-version').textContent = state.version ? `v${state.version}` : 'GeZi-Web';
-      const aboutVer = $('about-version');
-      if (aboutVer) aboutVer.textContent = state.version ? `v${state.version}` : 'v2.4.4';
+
+      const verLabel = state.version ? `v${state.version}` : 'v2.4.4';
+      if ($('app-version')) $('app-version').textContent = verLabel;
+      if ($('about-version')) $('about-version').textContent = verLabel;
+      if ($('about-metric-version')) $('about-metric-version').textContent = verLabel;
 
       applyPlatformCapabilities();
       applySettingsToUI(state.settings);
@@ -258,32 +595,38 @@
       state.dlHistory = data.download_history || [];
       renderLibrary();
 
-      // 优先选一个已登录网盘预加载「我的网盘」
-      const loggedPan = PAN_ORDER.find((k) => isPanOnline(k)) || 'quark';
-      state.drive.kind = loggedPan;
-      updateDrivePanChips();
-      if (isPanOnline(loggedPan)) {
-        loadDriveDir('0', [{ fid: '0', name: '全部文件' }]);
+      if (!isMiniView) {
+        const loggedPan = PAN_ORDER.find((k) => isPanOnline(k)) || 'quark';
+        state.drive.kind = loggedPan;
+        updateDrivePanChips();
+        if (isPanOnline(loggedPan)) {
+          loadDriveDir('0', [{ fid: '0', name: '全部文件' }]);
+        }
+        refreshLogs();
+        requestAnimationFrame(syncAllSliders);
       }
-      refreshLogs();
     } catch (err) {
-      toast('初始化失败：' + err.message, 'err');
+      notify('初始化失败：' + err.message, 'err');
     }
   }
 
   let sseRetryMs = 1000;
   function connectSSE() {
-    const pill = $('sse-status');
+    const dot = $('sse-status');
     const es = new EventSource('/api/v1/events');
 
     es.onopen = () => {
       sseRetryMs = 1000;
-      pill.textContent = '● 已连接';
-      pill.classList.remove('disconnected');
+      if (dot) {
+        dot.classList.remove('disconnected');
+        dot.title = '实时事件通道已连接';
+      }
     };
     es.onerror = () => {
-      pill.textContent = '● 重连中…';
-      pill.classList.add('disconnected');
+      if (dot) {
+        dot.classList.add('disconnected');
+        dot.title = '实时事件通道重连中…';
+      }
       es.close();
       setTimeout(connectSSE, sseRetryMs);
       sseRetryMs = Math.min(sseRetryMs * 2, 10000);
@@ -311,13 +654,13 @@
         const entry = JSON.parse(ev.data);
         state.logs.push(entry);
         if (state.logs.length > 1000) state.logs.shift();
-        if ($('view-settings').classList.contains('active')) renderLogs();
+        if ($('view-settings')?.classList.contains('active')) renderLogs();
       } catch (_) {}
     });
     es.addEventListener('auth_expired', (ev) => {
       try {
         const d = JSON.parse(ev.data);
-        toast(d.message || '账号登录态已失效，请前往账号管理重新登录', 'warn');
+        island.showNeedLogin(d.pan_kind || state.accountTab, d.message || '账号登录态已失效，请重新登录');
         refreshAccounts(d.pan_kind || state.accountTab);
       } catch (_) {}
     });
@@ -333,9 +676,8 @@
   function syncAllAccountIndicators() {
     const onlinePans = PAN_ORDER.filter((k) => isPanOnline(k));
     const navDot = $('nav-account-dot');
-    navDot.classList.toggle('online', onlinePans.length > 0);
+    if (navDot) navDot.classList.toggle('online', onlinePans.length > 0);
 
-    // 侧边栏四网盘小点 + 主状态展示
     for (const k of PAN_ORDER) {
       const online = isPanOnline(k);
       const sum = state.accountsByPan[k];
@@ -356,8 +698,11 @@
     const av = $('sidebar-avatar');
     const nameEl = $('sidebar-account-name');
     const subEl = $('sidebar-account-space');
+    if (!av || !nameEl || !subEl) return;
 
+    av.className = 'avatar-circle';
     if (onlinePans.length === 0) {
+      av.classList.add('avatar-tint-0');
       av.textContent = '?';
       nameEl.textContent = '未登录网盘';
       subEl.textContent = '支持夸克 / UC / 阿里 / 迅雷';
@@ -366,19 +711,17 @@
       const sum = state.accountsByPan[k];
       const p = sum.primary;
       const disp = p.remark || p.nick || p.key;
-      const safeAv = safeHttpUrl(p.avatar_url);
+      av.classList.add(avatarTintClass(p.key || disp));
+      av.innerHTML = renderAvatarInner(p.avatar_url, disp, PAN_META[k].short);
       nameEl.textContent = disp;
-      if (safeAv) av.innerHTML = `<img src="${esc(safeAv)}" alt="">`;
-      else av.textContent = (disp || PAN_META[k].short).slice(0, 1).toUpperCase();
       subEl.textContent = sum.space?.total > 0
         ? `${panName(k)} · ${fmtBytes(sum.space.used)} / ${fmtBytes(sum.space.total)}`
         : `${panName(k)}已登录`;
     } else {
       const firstPan = onlinePans[0];
       const p = state.accountsByPan[firstPan].primary;
-      const safeAv = safeHttpUrl(p.avatar_url);
-      if (safeAv) av.innerHTML = `<img src="${esc(safeAv)}" alt="">`;
-      else av.textContent = String(onlinePans.length);
+      av.classList.add(avatarTintClass(p.key || firstPan));
+      av.innerHTML = renderAvatarInner(p.avatar_url, String(onlinePans.length), String(onlinePans.length));
       nameEl.textContent = `已登录 ${onlinePans.length} / 4 家网盘`;
       subEl.textContent = onlinePans.map((k) => panName(k).replace('网盘', '').replace('云盘', '')).join(' · ');
     }
@@ -388,13 +731,17 @@
 
   function updateDriveSpaceDisplay(kind) {
     const sp = state.accountsByPan[kind]?.space || { total: 0, used: 0 };
+    const txt = $('drive-space-text');
+    const fill = $('drive-space-fill');
+    if (!txt || !fill) return;
+    fill.className = 'space-bar-fill ' + capacityClass(sp.used, sp.total);
     if (sp.total > 0) {
       const pct = Math.min(100, Math.round((sp.used / sp.total) * 100));
-      $('drive-space-text').textContent = `${fmtBytes(sp.used)} / ${fmtBytes(sp.total)}`;
-      $('drive-space-fill').style.width = pct + '%';
+      txt.textContent = `${fmtBytes(sp.used)} / ${fmtBytes(sp.total)}`;
+      fill.style.width = pct + '%';
     } else {
-      $('drive-space-text').textContent = isPanOnline(kind) ? `${panName(kind)} 已登录` : '未登录';
-      $('drive-space-fill').style.width = '0%';
+      txt.textContent = isPanOnline(kind) ? `${panName(kind)} 已登录` : '未登录';
+      fill.style.width = '0%';
     }
   }
 
@@ -410,7 +757,7 @@
       syncAllAccountIndicators();
       renderAccountsView();
     } catch (err) {
-      toast(`加载${panName(target)}账号失败：${err.message}`, 'err');
+      notify(`加载${panName(target)}账号失败：${err.message}`, 'err');
     }
   }
 
@@ -429,32 +776,55 @@
     const meta = PAN_META[kind];
     const sum = state.accountsByPan[kind] || emptyPanSummary();
 
-    // 动态切换右上角登录按钮组合
     const supportsQR = kind === 'quark' || kind === 'aliyun';
     const isXunlei = kind === 'xunlei';
     const qrBtn = $('btn-open-qr-login');
-    qrBtn.classList.toggle('hidden', !supportsQR);
-    if (supportsQR) qrBtn.textContent = meta.qrTitle;
-
-    $('btn-open-xl-sms').classList.toggle('hidden', !isXunlei);
-    $('btn-open-xl-pwd').classList.toggle('hidden', !isXunlei);
+    if (qrBtn) {
+      qrBtn.classList.toggle('hidden', !supportsQR);
+      if (supportsQR) qrBtn.textContent = meta.qrTitle;
+    }
+    $('btn-open-xl-sms')?.classList.toggle('hidden', !isXunlei);
+    $('btn-open-xl-pwd')?.classList.toggle('hidden', !isXunlei);
 
     const cookieBtn = $('btn-open-cookie-login');
-    cookieBtn.textContent = meta.manualBtn;
-    cookieBtn.className = 'btn ' + (kind === 'uc' ? 'btn-primary' : 'btn-secondary');
+    if (cookieBtn) {
+      cookieBtn.textContent = meta.manualBtn;
+      cookieBtn.className = 'btn btn-sm ' + (kind === 'uc' ? 'btn-solid' : 'btn-secondary');
+    }
+
+    const heroAv = $('account-hero-avatar');
+    const heroStatus = $('account-hero-status');
+    const capFill = $('account-cap-fill');
+    const capBadge = $('account-space-badge');
 
     $('account-panel-title').textContent = `${meta.name}账号`;
     $('account-panel-desc').innerHTML = meta.desc;
 
     if (sum.primary && !sum.primary.credential_unreadable) {
+      const disp = sum.primary.remark || sum.primary.nick || sum.primary.key;
+      heroAv.className = `avatar-circle avatar-lg ${avatarTintClass(sum.primary.key || disp)}`;
+      heroAv.innerHTML = renderAvatarInner(sum.primary.avatar_url, disp, meta.short);
+      heroStatus.className = 'badge badge-ok';
+      heroStatus.textContent = `当前主号 · ${disp}`;
+
       if (sum.space?.total > 0) {
         const pct = Math.min(100, Math.round((sum.space.used / sum.space.total) * 100));
-        $('account-space-badge').textContent = `已用 ${fmtBytes(sum.space.used)} / ${fmtBytes(sum.space.total)} (${pct}%)`;
+        capBadge.textContent = `${fmtBytes(sum.space.used)} / ${fmtBytes(sum.space.total)} (${pct}%)`;
+        capFill.className = `cap-bar-fill ${capacityClass(sum.space.used, sum.space.total)}`;
+        capFill.style.width = `${pct}%`;
       } else {
-        $('account-space-badge').textContent = '已登录';
+        capBadge.textContent = '已登录（容量未知）';
+        capFill.className = 'cap-bar-fill cap-low';
+        capFill.style.width = '0%';
       }
     } else {
-      $('account-space-badge').textContent = sum.primary ? '凭据无法解密' : '未登录';
+      heroAv.className = `avatar-circle avatar-lg ${avatarTintClass(kind)}`;
+      heroAv.textContent = meta.short;
+      heroStatus.className = sum.primary ? 'badge badge-err' : 'badge badge-muted';
+      heroStatus.textContent = sum.primary ? '凭据无法解密' : '未登录';
+      capBadge.textContent = sum.primary ? '请重新导入凭据' : '未登录';
+      capFill.className = 'cap-bar-fill cap-low';
+      capFill.style.width = '0%';
     }
 
     const box = $('active-pan-account-list');
@@ -463,14 +833,11 @@
     } else {
       box.innerHTML = sum.accounts.map((a) => {
         const title = a.remark || a.nick || a.key;
-        const safeAv = safeHttpUrl(a.avatar_url);
-        const avatar = safeAv
-          ? `<img src="${esc(safeAv)}" alt="">`
-          : esc((title || meta.short).slice(0, 1).toUpperCase());
+        const tint = avatarTintClass(a.key || title);
         return `
           <div class="account-card ${a.is_primary ? 'primary' : ''}">
             <div class="account-card-head">
-              <div class="avatar-circle">${avatar}</div>
+              <div class="avatar-circle ${tint}">${renderAvatarInner(a.avatar_url, title, meta.short)}</div>
               <div class="flex-1">
                 <div class="list-row-title">
                   <span>${esc(title)}</span>
@@ -481,17 +848,16 @@
               </div>
             </div>
             <div class="account-card-actions">
-              ${a.is_primary ? '' : `<button class="btn btn-sm btn-secondary" data-acc-act="switch" data-kind="${kind}" data-key="${esc(a.key)}">设为主账号</button>`}
-              <button class="btn btn-sm btn-ghost" data-acc-act="remark" data-kind="${kind}" data-key="${esc(a.key)}" data-remark="${esc(a.remark || '')}">改备注</button>
-              <button class="btn btn-sm btn-ghost" data-acc-act="export" data-kind="${kind}" data-key="${esc(a.key)}">${esc(meta.exportLabel)}</button>
-              <button class="btn btn-sm btn-danger" data-acc-act="delete" data-kind="${kind}" data-key="${esc(a.key)}">删除</button>
+              ${a.is_primary ? '' : `<button type="button" class="btn btn-xs btn-secondary" data-acc-act="switch" data-kind="${kind}" data-key="${esc(a.key)}">设为主账号</button>`}
+              <button type="button" class="btn btn-xs btn-ghost" data-acc-act="remark" data-kind="${kind}" data-key="${esc(a.key)}" data-remark="${esc(a.remark || '')}">改备注</button>
+              <button type="button" class="btn btn-xs btn-ghost" data-acc-act="export" data-kind="${kind}" data-key="${esc(a.key)}">${esc(meta.exportLabel)}</button>
+              <button type="button" class="btn btn-xs btn-danger" data-acc-act="delete" data-kind="${kind}" data-key="${esc(a.key)}">删除</button>
             </div>
           </div>
         `;
       }).join('');
     }
 
-    // 渲染四网盘总览卡片
     const ovBox = $('pan-overview-grid');
     ovBox.innerHTML = PAN_ORDER.map((k) => {
       const pMeta = state.pans.find((p) => p.kind === k);
@@ -503,7 +869,7 @@
           <div class="list-row-title">
             ${panBadgeHTML(k)}
             <span class="badge ${online ? 'badge-ok' : 'badge-muted'}">${online ? '在线' : '未登录'}</span>
-            ${pMeta ? `<span class="badge badge-muted">预算 ${pMeta.default_budget} 路</span>` : ''}
+            ${pMeta ? `<span class="badge badge-muted">${pMeta.default_budget} 路预算</span>` : ''}
           </div>
           <div class="muted">主账号：${esc(primaryLabel)}（共 ${s.accounts.length} 个）</div>
           <div class="muted">${esc(pMeta?.capabilities?.note || '')}</div>
@@ -517,7 +883,7 @@
   async function startQRLogin(kindOverride) {
     const kind = kindOverride || state.accountTab;
     if (kind !== 'quark' && kind !== 'aliyun') {
-      toast(`${panName(kind)}不支持扫码登录`, 'warn');
+      notify(`${panName(kind)}不支持扫码登录`, 'warn');
       return;
     }
     stopQRPoll();
@@ -554,7 +920,7 @@
       } else if (res.stage === 'got_ticket' && res.logged_in) {
         setQRStatus(`登录成功！欢迎 ${res.account?.nick || ''}`, 'success');
         stopQRPoll();
-        toast(`${meta.name}扫码登录成功`, 'ok');
+        notify(`${meta.name}扫码登录成功`, 'ok');
         await refreshAccounts(kind);
         if (state.drive.kind === kind) {
           loadDriveDir('0', [{ fid: '0', name: '全部文件' }]);
@@ -569,6 +935,7 @@
 
   function setQRStatus(text, cls) {
     const el = $('qr-status-text');
+    if (!el) return;
     el.textContent = text;
     el.className = 'qr-status-pill ' + (cls || '');
   }
@@ -631,14 +998,23 @@
 
   // ---------------- 分享链接解析与多选浏览 ----------------
 
+  function guessPanKindFromInput(text) {
+    const t = String(text || '').toLowerCase();
+    if (t.includes('uc.cn')) return 'uc';
+    if (t.includes('alipan.com') || t.includes('aliyundrive.com')) return 'aliyun';
+    if (t.includes('xunlei.com')) return 'xunlei';
+    return 'quark';
+  }
+
   async function parseShare(rawText, passcode) {
     const input = (rawText ?? $('share-url-input').value).trim();
     const pwd = (passcode ?? $('share-pwd-input').value).trim();
     if (!input) {
-      toast('请先粘贴分享链接或分享文案', 'warn');
+      notify('请先粘贴分享链接或分享文案', 'warn');
       return;
     }
     $('share-status-hint').textContent = '正在解析分享链接…';
+    island.showStage('正在解析分享链接…');
     try {
       const res = await api('POST', '/api/v1/share/parse', { text: input, passcode: pwd });
       state.share.ref = res.ref;
@@ -652,15 +1028,21 @@
       $('share-status-hint').textContent = `${panName(res.ref.kind)}解析成功 · 共 ${state.share.items.length} 项`;
       $('btn-share-fav-link').disabled = false;
       renderShareTable();
+      island.show(`${panName(res.ref.kind)}解析成功 · 共 ${state.share.items.length} 项`, { kind: 'ok', duration: 1800 });
     } catch (err) {
       $('share-status-hint').textContent = '';
-      toast('解析失败：' + err.message, 'err');
+      if (err.status === 401) {
+        island.showNeedLogin(guessPanKindFromInput(input), err.message);
+      } else {
+        notify('解析失败：' + err.message, 'err');
+      }
     }
   }
 
   async function openShareDir(fid, name, crumbIdx) {
     if (!state.share.ref) return;
     $('share-status-hint').textContent = '正在加载子目录…';
+    island.showStage('正在加载目录…');
     try {
       const res = await api('POST', '/api/v1/share/dir', {
         ref: state.share.ref,
@@ -678,19 +1060,22 @@
       state.share.lastClickIdx = -1;
       $('share-status-hint').textContent = `${panName(state.share.ref.kind)} · 当前目录 ${state.share.items.length} 项`;
       renderShareTable();
+      island.hide();
     } catch (err) {
-      toast('读取目录失败：' + err.message, 'err');
+      notify('读取目录失败：' + err.message, 'err');
     }
   }
 
   function renderShareTable() {
     const bc = $('share-breadcrumbs');
+    const upBtn = $('btn-share-up');
+    if (upBtn) upBtn.classList.toggle('hidden', state.share.path.length <= 1);
     if (!state.share.ref) {
-      bc.innerHTML = '<span class="muted">请先解析一条分享链接</span>';
+      bc.innerHTML = '<span class="muted">请先粘贴并解析一条分享链接</span>';
     } else {
       const crumbs = state.share.path.map((p, idx) => {
         const isLast = idx === state.share.path.length - 1;
-        return `${idx > 0 ? '<span class="crumb-sep">/</span>' : ''}<button class="crumb ${isLast ? 'active' : ''}" data-share-crumb="${idx}">${esc(p.name)}</button>`;
+        return `${idx > 0 ? '<span class="crumb-sep">/</span>' : ''}<button type="button" class="crumb ${isLast ? 'active' : ''}" data-share-crumb="${idx}">${esc(p.name)}</button>`;
       }).join('');
       bc.innerHTML = `${panBadgeHTML(state.share.ref.kind)}${crumbs}`;
     }
@@ -709,7 +1094,7 @@
     const dirCount = chosen.filter((it) => it.is_dir).length;
     $('share-selected-summary').textContent = hasSel
       ? `已选 ${chosen.length} 项${dirCount ? `（含 ${dirCount} 个文件夹）` : ''} · 文件大小 ${fmtBytes(totalSize)}`
-      : '未选择文件（按住 Shift 点击可连选）';
+      : '未选择文件（按住 Shift 点击可连选，右键打开菜单）';
     $('btn-share-dl-auto').disabled = !hasSel;
     const freeBtn = $('btn-share-dl-free');
     freeBtn.disabled = !hasSel || !supportsFree;
@@ -725,11 +1110,16 @@
     $('btn-share-dl-save').disabled = !hasSel;
     $('btn-share-export').disabled = !hasSel;
     $('btn-share-fav-file').disabled = !hasSel;
+    const checkAll = $('share-check-all');
+    if (checkAll) {
+      checkAll.checked = state.share.items.length > 0 && chosen.length === state.share.items.length;
+    }
   }
 
   async function downloadShareSelected(mode) {
     const chosen = state.share.items.filter((it) => state.share.selected.has(it.fid));
     if (!chosen.length || !state.share.ref) return;
+    island.showStage('正在检查文件并生成下载任务…');
     try {
       const res = await api('POST', '/api/v1/share/download', {
         ref: state.share.ref,
@@ -737,10 +1127,36 @@
         entries: chosen,
         mode,
       });
-      toast(`已加入 ${res.count || 0} 个${panName(state.share.ref.kind)}下载任务`, 'ok');
-      switchView('tasks');
+      const totalBytes = (res.tasks || []).reduce((acc, t) => acc + (t.total || 0), 0);
+      island.enqueueBatch(res.count || (res.tasks || []).length, totalBytes);
     } catch (err) {
-      toast('创建下载任务失败：' + err.message, 'err');
+      if (err.status === 401) {
+        island.showNeedLogin(state.share.ref.kind, err.message);
+      } else {
+        notify('创建下载任务失败：' + err.message, 'err');
+      }
+    }
+  }
+
+  async function favoriteShareSelected() {
+    const chosen = state.share.items.filter((it) => state.share.selected.has(it.fid));
+    if (!chosen.length || !state.share.ref) return;
+    const first = chosen[0];
+    try {
+      const res = await api('POST', '/api/v1/favorites', {
+        pan_kind: state.share.ref.kind || 'quark',
+        share_id: state.share.ref.share_id,
+        passcode: state.share.ref.passcode || '',
+        start_fid: state.share.path[state.share.path.length - 1]?.fid || '0',
+        url: state.share.ref.raw_url || '',
+        name: first.name,
+        is_file: !first.is_dir,
+        fid: first.fid,
+      });
+      notify(res.added ? `已收藏 ${first.name}` : '该条目已在收藏夹中', 'ok');
+      refreshLibrary();
+    } catch (err) {
+      notify('收藏失败：' + err.message, 'err');
     }
   }
 
@@ -748,9 +1164,10 @@
 
   async function decodeQRImageBlob(blob) {
     if (!('BarcodeDetector' in window)) {
-      toast('当前浏览器不支持原生 BarcodeDetector 二维码识图，请使用 Chrome/Edge 或直接粘贴分享链接', 'warn');
+      notify('当前浏览器不支持原生 BarcodeDetector 二维码识图，请使用 Chrome/Edge 或直接粘贴分享链接', 'warn');
       return;
     }
+    island.showStage('正在识别二维码图片…');
     try {
       const detector = new window.BarcodeDetector({ formats: ['qr_code'] });
       const bmp = await createImageBitmap(blob);
@@ -772,14 +1189,13 @@
       }
       if (bmp.close) bmp.close();
       if (!decoded) {
-        toast('未能从图片中识别出二维码，请确保二维码清晰完整', 'warn');
+        notify('未能从图片中识别出二维码，请确保二维码清晰完整', 'warn');
         return;
       }
       $('share-url-input').value = decoded;
-      toast('二维码识别成功，正在自动解析…', 'ok');
       parseShare(decoded, '');
     } catch (err) {
-      toast('二维码识图失败：' + err.message, 'err');
+      notify('二维码识图失败：' + err.message, 'err');
     }
   }
 
@@ -804,7 +1220,7 @@
       b.classList.toggle('active', b.dataset.pan === state.drive.kind);
     });
     const aliSwitch = $('aliyun-drive-switch');
-    aliSwitch.classList.toggle('hidden', state.drive.kind !== 'aliyun');
+    aliSwitch?.classList.toggle('hidden', state.drive.kind !== 'aliyun');
     document.querySelectorAll('#aliyun-drive-switch .seg-btn').forEach((b) => {
       b.classList.toggle('active', b.dataset.driveType === state.drive.aliyunDriveType);
     });
@@ -843,9 +1259,11 @@
 
   function renderDriveTable() {
     const bc = $('drive-breadcrumbs');
+    const upBtn = $('btn-drive-up');
+    if (upBtn) upBtn.classList.toggle('hidden', state.drive.path.length <= 1);
     const crumbs = state.drive.path.map((p, idx) => {
       const isLast = idx === state.drive.path.length - 1;
-      return `${idx > 0 ? '<span class="crumb-sep">/</span>' : ''}<button class="crumb ${isLast ? 'active' : ''}" data-drive-crumb="${idx}">${esc(p.name)}</button>`;
+      return `${idx > 0 ? '<span class="crumb-sep">/</span>' : ''}<button type="button" class="crumb ${isLast ? 'active' : ''}" data-drive-crumb="${idx}">${esc(p.name)}</button>`;
     }).join('');
     bc.innerHTML = `${panBadgeHTML(state.drive.kind)}${crumbs}`;
     const q = ($('drive-search').value || '').trim().toLowerCase();
@@ -860,9 +1278,34 @@
     const totalSize = chosen.reduce((acc, it) => acc + (it.is_dir ? 0 : (it.size || 0)), 0);
     $('drive-selected-summary').textContent = hasSel
       ? `已选 ${chosen.length} 项 · 文件大小 ${fmtBytes(totalSize)}`
-      : '未选择文件（按住 Shift 点击可连选）';
+      : '未选择文件（按住 Shift 点击可连选，右键打开菜单）';
     $('btn-drive-download').disabled = !hasSel;
     $('btn-drive-export').disabled = !hasSel;
+    const checkAll = $('drive-check-all');
+    if (checkAll) {
+      checkAll.checked = state.drive.items.length > 0 && chosen.length === state.drive.items.length;
+    }
+  }
+
+  async function downloadDriveSelected() {
+    const chosen = state.drive.items.filter((it) => state.drive.selected.has(it.fid));
+    if (!chosen.length) return;
+    island.showStage('正在获取直链并创建下载任务…');
+    try {
+      const res = await api('POST', '/api/v1/drive/download', {
+        kind: state.drive.kind,
+        drive_type: state.drive.kind === 'aliyun' ? state.drive.aliyunDriveType : '',
+        entries: chosen,
+      });
+      const totalBytes = (res.tasks || []).reduce((acc, t) => acc + (t.total || 0), 0);
+      island.enqueueBatch(res.count || (res.tasks || []).length, totalBytes);
+    } catch (err) {
+      if (err.status === 401) {
+        island.showNeedLogin(state.drive.kind, err.message);
+      } else {
+        notify('下载入队失败：' + err.message, 'err');
+      }
+    }
   }
 
   function renderFileRows(tbody, items, selectedSet, scope) {
@@ -872,14 +1315,13 @@
     }
     tbody.innerHTML = items.map((it, idx) => {
       const sel = selectedSet.has(it.fid);
-      const icon = it.is_dir ? '📁' : (isVideoName(it.name) ? '🎬' : '📄');
       return `
         <tr class="${sel ? 'selected' : ''}" data-scope="${scope}" data-idx="${idx}" data-fid="${esc(it.fid)}" data-dir="${it.is_dir ? '1' : '0'}" data-name="${esc(it.name)}">
           <td class="col-check"><input type="checkbox" ${sel ? 'checked' : ''} data-row-check="1"></td>
           <td>
             <div class="file-name-cell">
-              <span>${icon}</span>
-              <span class="${it.is_dir ? 'file-dir-link' : ''}" data-enter-dir="${it.is_dir ? '1' : '0'}">${esc(it.name)}</span>
+              ${fileIconHTML(it)}
+              <span class="file-name-text ${it.is_dir ? 'file-dir-link' : ''}" data-enter-dir="${it.is_dir ? '1' : '0'}" title="${esc(it.name)}">${esc(it.name)}</span>
             </div>
           </td>
           <td class="col-size">${it.is_dir ? '-' : fmtBytes(it.size)}</td>
@@ -889,7 +1331,7 @@
     }).join('');
   }
 
-  // ---------------- 任务管理与 64 段连接车道条 ----------------
+  // ---------------- 任务管理：二维折叠分组（网盘 -> 批次）+ 64 车道进度条 + Mini 仪表盘 ----------------
 
   function setAllTasks(list) {
     state.tasks.clear();
@@ -916,16 +1358,43 @@
     } catch (_) {}
   }
 
+  function renderMiniDashboard(stats) {
+    if (!isMiniView) return;
+    const titleEl = $('mini-title');
+    const speedEl = $('mini-speed');
+    const doneEl = $('mini-done');
+    const remEl = $('mini-rem');
+    if (!titleEl || !speedEl || !doneEl || !remEl) return;
+
+    titleEl.textContent = stats.activeTasks > 0 ? `下载中（${stats.activeTasks}）` : '鸽子下载';
+    speedEl.textContent = fmtSpeed(stats.totalSpeed);
+    speedEl.classList.toggle('active', stats.totalSpeed > 0);
+    doneEl.textContent = `${stats.completedCount}/${stats.totalCount}`;
+    const remaining = Math.max(0, stats.totalCount - stats.completedCount - stats.cancelledCount);
+    remEl.textContent = `${remaining} 个`;
+  }
+
   function renderTasks() {
     let totalSpeed = 0;
     let totalConns = 0;
     let activeTasks = 0;
+    const counts = { all: 0, active: 0, paused: 0, completed: 0, failed: 0 };
+    let cancelledCount = 0;
 
     for (const id of state.taskOrder) {
       const t = state.tasks.get(id);
       if (!t) continue;
-      if (t.state === 'downloading' || t.state === 'queued') {
-        activeTasks++;
+      counts.all++;
+      if (t.state === 'downloading' || t.state === 'queued' || t.state === 'cancelling') {
+        counts.active++;
+        if (t.state === 'downloading' || t.state === 'queued') activeTasks++;
+      } else if (t.state === 'paused') {
+        counts.paused++;
+      } else if (t.state === 'completed') {
+        counts.completed++;
+      } else if (t.state === 'failed' || t.state === 'cancelled') {
+        counts.failed++;
+        if (t.state === 'cancelled') cancelledCount++;
       }
       if (t.state === 'downloading') {
         totalSpeed += (t.display_speed || t.speed || 0);
@@ -933,16 +1402,35 @@
       }
     }
 
-    $('global-speed').textContent = fmtSpeed(totalSpeed);
-    $('global-conn-stat').textContent = activeTasks > 0
-      ? `${activeTasks} 个任务 · ${totalConns} 条活跃连接`
-      : '空闲 · 0 连接';
+    renderMiniDashboard({
+      totalSpeed,
+      activeTasks,
+      totalCount: counts.all,
+      completedCount: counts.completed,
+      cancelledCount,
+    });
+
+    if ($('global-speed')) $('global-speed').textContent = fmtSpeed(totalSpeed);
+    if ($('global-conn-stat')) {
+      $('global-conn-stat').textContent = activeTasks > 0
+        ? `${activeTasks} 个任务 · ${totalConns} 条连接`
+        : '空闲 · 0 连接';
+    }
+
+    for (const [k, v] of Object.entries(counts)) {
+      const el = document.querySelector(`[data-filter-count="${k}"]`);
+      if (el) el.textContent = String(v);
+    }
 
     const badge = $('nav-active-badge');
-    badge.textContent = String(activeTasks);
-    badge.classList.toggle('hidden', activeTasks === 0);
+    if (badge) {
+      badge.textContent = String(activeTasks);
+      badge.classList.toggle('hidden', activeTasks === 0);
+    }
 
     const listEl = $('task-list');
+    if (!listEl) return;
+
     const filtered = state.taskOrder
       .map((id) => state.tasks.get(id))
       .filter((t) => {
@@ -958,14 +1446,86 @@
       .reverse();
 
     if (!filtered.length) {
-      listEl.innerHTML = '<div class="empty-state card">暂无匹配的传输任务</div>';
+      listEl.innerHTML = `<div class="empty-state card">${svgIcon('download', 'empty-ico')}<div>暂无匹配的下载任务</div></div>`;
       return;
     }
 
-    listEl.innerHTML = filtered.map(renderTaskCard).join('');
+    // 二维分组：Level 1 网盘 -> Level 2 批次（GroupID / GroupName）
+    const panBuckets = new Map();
+    for (const t of filtered) {
+      const kind = PAN_META[t.pan_kind] ? t.pan_kind : 'quark';
+      if (!panBuckets.has(kind)) panBuckets.set(kind, new Map());
+      const groups = panBuckets.get(kind);
+      const gid = t.group_id || `single:${t.id}`;
+      if (!groups.has(gid)) {
+        groups.set(gid, {
+          id: gid,
+          name: t.group_name || t.name,
+          tasks: [],
+        });
+      }
+      groups.get(gid).tasks.push(t);
+    }
+
+    const sortedPans = [...panBuckets.keys()].sort((a, b) => PAN_ORDER.indexOf(a) - PAN_ORDER.indexOf(b));
+    listEl.innerHTML = sortedPans.map((kind) => {
+      const groupsMap = panBuckets.get(kind);
+      const groups = [...groupsMap.values()];
+      const allPanTasks = groups.flatMap((g) => g.tasks);
+      const panSpeed = allPanTasks.reduce((s, t) => s + (t.state === 'downloading' ? (t.display_speed || t.speed || 0) : 0), 0);
+      const panDone = allPanTasks.filter((t) => t.state === 'completed').length;
+      const panCollapsed = state.collapsedPans.has(kind);
+
+      const batchesHTML = groups.map((g) => {
+        const gKey = `${kind}:${g.id}`;
+        const gCollapsed = state.collapsedGroups.has(gKey);
+        const gDone = g.tasks.filter((t) => t.state === 'completed').length;
+        const gSpeed = g.tasks.reduce((s, t) => s + (t.state === 'downloading' ? (t.display_speed || t.speed || 0) : 0), 0);
+        const hasActive = g.tasks.some((t) => t.state === 'downloading' || t.state === 'queued');
+        const hasPaused = g.tasks.some((t) => t.state === 'paused' || t.state === 'failed');
+        const taskIdsCSV = g.tasks.map((t) => t.id).join(',');
+
+        return `
+          <div class="batch-group ${gCollapsed ? 'is-collapsed' : ''}" data-batch-key="${esc(gKey)}">
+            <div class="batch-group-header" data-toggle-batch="${esc(gKey)}">
+              <div class="group-header-left">
+                ${svgIcon('chevron-down', 'group-chevron')}
+                ${svgIcon('folder', 'file-ico is-dir')}
+                <span class="batch-name" title="${esc(g.name)}">${esc(g.name)}</span>
+                <span class="batch-stats">${gDone}/${g.tasks.length} 完成</span>
+              </div>
+              <div class="group-header-right">
+                ${gSpeed > 0 ? `<span class="batch-speed">${fmtSpeed(gSpeed)}</span>` : ''}
+                ${hasActive ? `<button type="button" class="icon-btn" data-batch-act="pause" data-ids="${esc(taskIdsCSV)}" title="暂停此批次">${svgIcon('pause')}</button>` : ''}
+                ${hasPaused ? `<button type="button" class="icon-btn" data-batch-act="resume" data-ids="${esc(taskIdsCSV)}" title="恢复此批次">${svgIcon('play')}</button>` : ''}
+              </div>
+            </div>
+            <div class="batch-group-body">
+              ${g.tasks.map(renderTaskRow).join('')}
+            </div>
+          </div>
+        `;
+      }).join('');
+
+      return `
+        <div class="pan-group ${panCollapsed ? 'is-collapsed' : ''}" data-pan-group="${kind}">
+          <div class="pan-group-header" data-toggle-pan="${kind}">
+            <div class="group-header-left">
+              ${svgIcon('chevron-down', 'group-chevron')}
+              ${panBadgeHTML(kind)}
+              <span class="batch-stats">${groups.length} 个批次 · ${panDone}/${allPanTasks.length} 已完成</span>
+            </div>
+            <div class="group-header-right">
+              ${panSpeed > 0 ? `<span class="batch-speed">${fmtSpeed(panSpeed)}</span>` : ''}
+            </div>
+          </div>
+          <div class="pan-group-body">${batchesHTML}</div>
+        </div>
+      `;
+    }).join('');
   }
 
-  function renderTaskCard(t) {
+  function renderTaskRow(t) {
     const pct = t.total > 0 ? Math.min(100, (t.done / t.total) * 100) : (t.state === 'completed' ? 100 : 0);
     const stateMeta = {
       queued: ['排队中', 'badge-muted'],
@@ -995,34 +1555,33 @@
 
     const canPlay = !!(state.platform && state.platform.vlc_available) && isVideoName(t.name) && (t.state === 'downloading' || t.state === 'paused' || t.state === 'completed');
     const canReveal = !!(state.platform && state.platform.can_reveal);
-    const playTitle = '拉起本机 VLC 边下边播';
     const speedDisplay = t.state === 'downloading' ? fmtSpeed(t.display_speed || t.speed) : '-';
 
     return `
-      <div class="card task-card" data-task-id="${esc(t.id)}">
+      <div class="task-card" data-task-id="${esc(t.id)}">
         <div class="task-top">
           <div class="task-title-wrap">
-            ${panBadgeHTML(t.pan_kind || 'quark')}
+            ${fileIconHTML({ name: t.name, is_dir: false })}
+            <span class="task-name" title="${esc(t.dest)}">${esc(t.name)}</span>
             <span class="badge ${stateMeta[1]}">${stateMeta[0]}</span>
             <span class="badge badge-muted">${srcLabel}</span>
-            <span class="task-name" title="${esc(t.dest)}">${esc(t.name)}</span>
           </div>
           <div class="task-actions">
             ${t.state === 'downloading' || t.state === 'queued'
-              ? `<button class="btn btn-sm btn-ghost" data-task-act="pause" data-id="${esc(t.id)}">暂停</button>`
+              ? `<button type="button" class="icon-btn" data-task-act="pause" data-id="${esc(t.id)}" title="暂停">${svgIcon('pause')}</button>`
               : ''}
             ${t.state === 'paused' || t.state === 'failed'
-              ? `<button class="btn btn-sm btn-secondary" data-task-act="resume" data-id="${esc(t.id)}">恢复</button>`
+              ? `<button type="button" class="icon-btn" data-task-act="resume" data-id="${esc(t.id)}" title="恢复">${svgIcon('play')}</button>`
               : ''}
             ${canPlay
-              ? `<button class="btn btn-sm btn-play" data-task-act="play" data-id="${esc(t.id)}" title="${playTitle}">▶ 边下边播</button>`
+              ? `<button type="button" class="btn btn-xs btn-play" data-task-act="play" data-id="${esc(t.id)}" title="拉起本机 VLC 边下边播">${svgIcon('play')}<span>边下边播</span></button>`
               : ''}
             ${canReveal && t.state !== 'cancelled'
-              ? `<button class="btn btn-sm btn-ghost" data-task-act="reveal" data-id="${esc(t.id)}">Finder 定位</button>`
+              ? `<button type="button" class="icon-btn" data-task-act="reveal" data-id="${esc(t.id)}" title="在访达/目录中定位">${svgIcon('folder')}</button>`
               : ''}
             ${t.state === 'downloading' || t.state === 'queued' || t.state === 'paused'
-              ? `<button class="btn btn-sm btn-danger" data-task-act="cancel" data-id="${esc(t.id)}">取消</button>`
-              : `<button class="btn btn-sm btn-ghost" data-task-act="remove" data-id="${esc(t.id)}">移除</button>`}
+              ? `<button type="button" class="icon-btn" data-task-act="cancel" data-id="${esc(t.id)}" title="取消任务">${svgIcon('close')}</button>`
+              : `<button type="button" class="icon-btn" data-task-act="remove" data-id="${esc(t.id)}" title="移除记录">${svgIcon('trash')}</button>`}
           </div>
         </div>
 
@@ -1040,6 +1599,30 @@
         </div>
       </div>
     `;
+  }
+
+  async function runTaskAction(act, id) {
+    try {
+      if (act === 'pause') await api('POST', `/api/v1/tasks/${id}/pause`);
+      else if (act === 'resume') await api('POST', `/api/v1/tasks/${id}/resume`);
+      else if (act === 'cancel') {
+        await api('POST', `/api/v1/tasks/${id}/cancel`);
+        notify('任务已取消并清理临时残留', 'warn');
+      } else if (act === 'remove') {
+        await api('DELETE', `/api/v1/tasks/${id}`);
+      } else if (act === 'delete_file') {
+        if (!window.confirm('确定移除任务并同时删除本地已下载文件吗？')) return;
+        await api('DELETE', `/api/v1/tasks/${id}?delete_file=true`);
+        notify('已移除任务并删除本地文件', 'warn');
+      } else if (act === 'reveal') {
+        await api('POST', `/api/v1/tasks/${id}/reveal`);
+      } else if (act === 'play') {
+        await api('POST', `/api/v1/tasks/${id}/play`);
+        notify('已优先加速头部并拉起播放器', 'ok');
+      }
+    } catch (err) {
+      notify(err.message, 'err');
+    }
   }
 
   // ---------------- 导出直链弹窗 ----------------
@@ -1085,7 +1668,7 @@
     }
   }
 
-  // ---------------- 收藏与历史 ----------------
+  // ---------------- 收藏夹、解析历史与下载历史模态框 ----------------
 
   async function refreshLibrary() {
     try {
@@ -1098,7 +1681,7 @@
       state.dlHistory = hist.downloads || [];
       renderLibrary();
     } catch (err) {
-      toast('刷新收藏与历史失败：' + err.message, 'err');
+      notify('刷新收藏与历史失败：' + err.message, 'err');
     }
   }
 
@@ -1109,82 +1692,97 @@
   }
 
   function renderLibrary() {
+    const favCountPill = $('fav-count-pill');
+    if (favCountPill) {
+      favCountPill.textContent = String(state.favorites.length);
+      favCountPill.classList.toggle('hidden', state.favorites.length === 0);
+    }
+
     const favBox = $('favorites-list');
-    if (!state.favorites.length) {
-      favBox.innerHTML = '<div class="empty-cell">暂无收藏条目</div>';
-    } else {
-      favBox.innerHTML = state.favorites.map((f, idx) => `
-        <div class="list-row">
-          <div class="list-row-main">
-            <div class="list-row-title">
-              ${panBadgeHTML(f.pan_kind || 'quark')}
-              <span>${f.is_file ? '📄' : '🔗'} ${esc(f.name || f.share_id)}</span>
-              ${validityBadge(f.validity)}
+    if (favBox) {
+      if (!state.favorites.length) {
+        favBox.innerHTML = '<div class="empty-cell">暂无收藏条目</div>';
+      } else {
+        favBox.innerHTML = state.favorites.map((f, idx) => `
+          <div class="list-row">
+            <div class="list-row-main">
+              <div class="list-row-title">
+                ${panBadgeHTML(f.pan_kind || 'quark')}
+                ${svgIcon(f.is_file ? 'file' : 'link')}
+                <span>${esc(f.name || f.share_id)}</span>
+                ${validityBadge(f.validity)}
+              </div>
+              <div class="list-row-sub">
+                <span>ID: ${esc(f.share_id)}</span>
+                ${f.passcode ? `<span>提取码: ${esc(f.passcode)}</span>` : ''}
+                <span>${esc(f.time || '')}</span>
+              </div>
             </div>
-            <div class="list-row-sub">
-              <span>ID: ${esc(f.share_id)}</span>
-              ${f.passcode ? `<span>提取码: ${esc(f.passcode)}</span>` : ''}
-              <span>${esc(f.time || '')}</span>
+            <div class="list-row-actions">
+              <button type="button" class="btn btn-xs btn-secondary" data-fav-act="open" data-idx="${idx}">解析打开</button>
+              <button type="button" class="btn btn-xs btn-ghost" data-fav-act="rename" data-idx="${idx}">重命名</button>
+              <button type="button" class="btn btn-xs btn-danger" data-fav-act="delete" data-idx="${idx}">删除</button>
             </div>
           </div>
-          <div class="list-row-actions">
-            <button class="btn btn-sm btn-secondary" data-fav-act="open" data-idx="${idx}">解析打开</button>
-            <button class="btn btn-sm btn-ghost" data-fav-act="rename" data-idx="${idx}">重命名</button>
-            <button class="btn btn-sm btn-danger" data-fav-act="delete" data-idx="${idx}">删除</button>
-          </div>
-        </div>
-      `).join('');
+        `).join('');
+      }
     }
 
     const shBox = $('share-history-list');
-    if (!state.shareHistory.length) {
-      shBox.innerHTML = '<div class="empty-cell">暂无解析历史</div>';
-    } else {
-      shBox.innerHTML = state.shareHistory.map((h, idx) => `
-        <div class="list-row">
-          <div class="list-row-main">
-            <div class="list-row-title">
-              ${panBadgeHTML(h.pan_kind || 'quark')}
-              <span>${h.pinned ? '📌' : '🕘'} ${esc(h.name || h.pwd_id)}</span>
-              ${validityBadge(h.validity)}
+    if (shBox) {
+      if (!state.shareHistory.length) {
+        shBox.innerHTML = '<div class="empty-cell">暂无解析历史</div>';
+      } else {
+        shBox.innerHTML = state.shareHistory.map((h, idx) => `
+          <div class="list-row">
+            <div class="list-row-main">
+              <div class="list-row-title">
+                ${panBadgeHTML(h.pan_kind || 'quark')}
+                ${svgIcon(h.pinned ? 'pin' : 'history')}
+                <span>${esc(h.name || h.pwd_id)}</span>
+                ${validityBadge(h.validity)}
+              </div>
+              <div class="list-row-sub">
+                <span>ID: ${esc(h.pwd_id)}</span>
+                ${h.passcode ? `<span>提取码: ${esc(h.passcode)}</span>` : ''}
+                <span>${esc(h.time || '')}</span>
+              </div>
             </div>
-            <div class="list-row-sub">
-              <span>ID: ${esc(h.pwd_id)}</span>
-              ${h.passcode ? `<span>提取码: ${esc(h.passcode)}</span>` : ''}
-              <span>${esc(h.time || '')}</span>
+            <div class="list-row-actions">
+              <button type="button" class="btn btn-xs btn-secondary" data-sh-act="open" data-idx="${idx}">重新解析</button>
+              <button type="button" class="btn btn-xs btn-ghost" data-sh-act="pin" data-idx="${idx}">${h.pinned ? '取消置顶' : '置顶'}</button>
+              <button type="button" class="btn btn-xs btn-danger" data-sh-act="delete" data-idx="${idx}">删除</button>
             </div>
           </div>
-          <div class="list-row-actions">
-            <button class="btn btn-sm btn-secondary" data-sh-act="open" data-idx="${idx}">重新解析</button>
-            <button class="btn btn-sm btn-ghost" data-sh-act="pin" data-idx="${idx}">${h.pinned ? '取消置顶' : '置顶'}</button>
-            <button class="btn btn-sm btn-danger" data-sh-act="delete" data-idx="${idx}">删除</button>
-          </div>
-        </div>
-      `).join('');
+        `).join('');
+      }
     }
 
     const dlBox = $('dl-history-list');
-    if (!state.dlHistory.length) {
-      dlBox.innerHTML = '<div class="empty-cell">暂无下载历史</div>';
-    } else {
-      dlBox.innerHTML = state.dlHistory.map((r, idx) => `
-        <div class="list-row">
-          <div class="list-row-main">
-            <div class="list-row-title">
-              <span>${esc(r.name)}</span>
-              <span class="badge ${r.status === '完成' ? 'badge-ok' : 'badge-err'}">${esc(r.status)}</span>
+    if (dlBox) {
+      if (!state.dlHistory.length) {
+        dlBox.innerHTML = '<div class="empty-cell">暂无下载历史</div>';
+      } else {
+        dlBox.innerHTML = state.dlHistory.map((r, idx) => `
+          <div class="list-row">
+            <div class="list-row-main">
+              <div class="list-row-title">
+                ${fileIconHTML({ name: r.name, is_dir: false })}
+                <span>${esc(r.name)}</span>
+                <span class="badge ${r.status === '完成' ? 'badge-ok' : 'badge-err'}">${esc(r.status)}</span>
+              </div>
+              <div class="list-row-sub">
+                <span>${fmtBytes(r.size)}</span>
+                <span>${esc(r.time)}</span>
+                <span>${esc(r.path)}</span>
+              </div>
             </div>
-            <div class="list-row-sub">
-              <span>${fmtBytes(r.size)}</span>
-              <span>${esc(r.time)}</span>
-              <span>${esc(r.path)}</span>
-            </div>
+            ${state.platform && state.platform.can_reveal
+              ? `<div class="list-row-actions"><button type="button" class="btn btn-xs btn-ghost" data-dlh-act="reveal" data-idx="${idx}">${svgIcon('folder')}<span>定位</span></button></div>`
+              : ''}
           </div>
-          ${state.platform && state.platform.can_reveal
-            ? `<div class="list-row-actions"><button class="btn btn-sm btn-ghost" data-dlh-act="reveal" data-idx="${idx}">Finder 定位</button></div>`
-            : ''}
-        </div>
-      `).join('');
+        `).join('');
+      }
     }
   }
 
@@ -1192,8 +1790,8 @@
 
   function applySettingsToUI(s) {
     if (!s) return;
-    $('set-outdir').value = s.out_dir || '';
-    $('set-concurrent').value = s.concurrent_tasks || 3;
+    if ($('set-outdir')) $('set-outdir').value = s.out_dir || '';
+    if ($('set-concurrent')) $('set-concurrent').value = s.concurrent_tasks || 3;
     setTierUI(
       s.speed_tier || 0,
       s.threads_quark || s.threads || 256,
@@ -1201,9 +1799,9 @@
       s.threads_aliyun || 64,
       s.threads_xunlei || 16
     );
-    $('set-autoclean').checked = !!s.auto_clean;
-    $('set-strictverify').checked = !!s.strict_verify;
-    $('set-proxy').checked = !!s.use_system_proxy;
+    if ($('set-autoclean')) $('set-autoclean').checked = !!s.auto_clean;
+    if ($('set-strictverify')) $('set-strictverify').checked = !!s.strict_verify;
+    if ($('set-proxy')) $('set-proxy').checked = !!s.use_system_proxy;
     applyTheme(s.theme || 'system');
   }
 
@@ -1214,19 +1812,23 @@
     el.max = String(max);
     const v = Math.min(max, Math.max(min, Number(val || el.value || min)));
     el.value = String(v);
-    $(labelId).textContent = String(v);
+    if ($(labelId)) $(labelId).textContent = String(v);
   }
 
   function setTierUI(tier, qVal, uVal, aVal, xVal) {
     const caps = [512, 1024, 3000];
-    const cap = caps[tier] || 512;
+    const t = [0, 1, 2].includes(Number(tier)) ? Number(tier) : 0;
+    const cap = caps[t] || 512;
+    const picker = $('tier-picker');
+    if (picker) picker.setAttribute('data-active-tier', String(t));
     document.querySelectorAll('.tier-btn').forEach((b) => {
-      b.classList.toggle('active', Number(b.dataset.tier) === Number(tier));
+      b.classList.toggle('active', Number(b.dataset.tier) === t);
     });
     setSliderVal('set-threads-quark', 'set-threads-quark-label', 16, cap, qVal);
     setSliderVal('set-threads-uc', 'set-threads-uc-label', 16, Math.min(cap, 512), uVal);
     setSliderVal('set-threads-aliyun', 'set-threads-aliyun-label', 4, 64, aVal);
     setSliderVal('set-threads-xunlei', 'set-threads-xunlei-label', 2, 16, xVal);
+    requestAnimationFrame(() => syncSlidingThumb('tier-picker', '.tier-thumb', '.tier-btn.active'));
   }
 
   async function refreshLogs() {
@@ -1239,6 +1841,7 @@
 
   function renderLogs() {
     const box = $('log-console');
+    if (!box) return;
     const lvl = $('log-level-filter').value;
     const kw = ($('log-search').value || '').trim().toLowerCase();
     const lines = state.logs.filter((e) => {
@@ -1255,35 +1858,84 @@
 
   // ---------------- 模态框控制 ----------------
 
-  function openModal(id) { $(id).classList.remove('hidden'); }
+  function openModal(id) {
+    hideContextMenu();
+    $(id)?.classList.remove('hidden');
+  }
   function closeModal(id) {
-    $(id).classList.add('hidden');
+    $(id)?.classList.add('hidden');
     if (id === 'modal-qr') stopQRPoll();
   }
 
   // ---------------- 全局事件绑定 ----------------
 
   function bindEvents() {
-    // 侧边导航
+    // 迷你窗口按钮
+    $('btn-mini-close')?.addEventListener('click', () => {
+      if (!postDesktopAction('hide-mini')) {
+        window.location.href = '/';
+      }
+    });
+    $('btn-mini-open-main')?.addEventListener('click', () => {
+      if (!postDesktopAction('open-main')) {
+        window.location.href = '/';
+      }
+    });
+
+    // 桌面无边框标题栏按钮
+    $('desktop-titlebar')?.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-win-act]');
+      if (!btn) return;
+      const act = btn.dataset.winAct;
+      if (act === 'maximize') {
+        state.maximized = !state.maximized;
+        const useEl = $('tb-max-ico')?.querySelector('use');
+        if (useEl) useEl.setAttribute('href', state.maximized ? '#icon-restore' : '#icon-maximize');
+      }
+      postDesktopAction(act);
+    });
+
+    // 全局点击关闭右键菜单、Escape 关闭弹窗/菜单
+    document.addEventListener('click', (e) => {
+      if (!e.target.closest('#ctx-menu')) hideContextMenu();
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        hideContextMenu();
+        document.querySelectorAll('.modal-backdrop:not(.hidden)').forEach((m) => closeModal(m.id));
+      }
+    });
+    window.addEventListener('resize', () => {
+      hideContextMenu();
+      syncAllSliders();
+    });
+
+    // 侧边导航 + 点击波纹
     $('nav-list').addEventListener('click', (e) => {
       const btn = e.target.closest('.nav-item');
-      if (btn) switchView(btn.dataset.view);
+      if (!btn) return;
+      spawnNavRipple(btn, e);
+      switchView(btn.dataset.view);
     });
     $('sidebar-account').addEventListener('click', () => switchView('accounts'));
 
-    // 主题快捷切换
+    // 外观主题切换（View Transition 圆形扩散 + 持久化）
     $('theme-switch').addEventListener('click', async (e) => {
       const btn = e.target.closest('.theme-btn');
       if (!btn) return;
       const theme = btn.dataset.themeOpt;
-      applyTheme(theme);
+      switchThemeWithTransition(theme, e);
       if (state.settings) {
         state.settings.theme = theme;
-        try { await api('PUT', '/api/v1/settings', state.settings); } catch (_) {}
+        try {
+          await api('PUT', '/api/v1/settings', state.settings);
+          const names = { light: '浅色', dark: '深色', system: '跟随系统' };
+          notify(`外观已切换为${names[theme] || theme}模式`, 'ok');
+        } catch (_) {}
       }
     });
 
-    // 下载页：分享 vs 我的网盘
+    // 下载页：分享链接 ↔ 我的网盘
     $('download-mode-switch').addEventListener('click', (e) => {
       const btn = e.target.closest('.seg-btn');
       if (!btn) return;
@@ -1291,14 +1943,30 @@
       document.querySelectorAll('#download-mode-switch .seg-btn').forEach((b) => b.classList.toggle('active', b === btn));
       $('subpanel-share').classList.toggle('active', tab === 'share');
       $('subpanel-drive').classList.toggle('active', tab === 'drive');
+      requestAnimationFrame(() => syncSlidingThumb('download-mode-switch', '.seg-thumb', '.seg-btn.active'));
       if (tab === 'drive' && state.drive.items.length === 0) {
         loadDriveDir('0', [{ fid: '0', name: '全部文件' }]);
       }
     });
 
+    // 收藏夹 / 解析历史 / 下载历史弹窗入口
+    $('btn-open-favorites').addEventListener('click', () => {
+      refreshLibrary();
+      openModal('modal-favorites');
+    });
+    $('btn-open-share-history').addEventListener('click', () => {
+      refreshLibrary();
+      openModal('modal-share-history');
+    });
+    $('btn-open-dl-history').addEventListener('click', () => {
+      refreshLibrary();
+      openModal('modal-dl-history');
+    });
+
     // 分享解析与二维码识图
     $('btn-parse-share').addEventListener('click', () => parseShare());
     $('share-url-input').addEventListener('keydown', (e) => { if (e.key === 'Enter') parseShare(); });
+    $('share-pwd-input').addEventListener('keydown', (e) => { if (e.key === 'Enter') parseShare(); });
     $('btn-qr-file').addEventListener('click', () => $('qr-image-input').click());
     $('qr-image-input').addEventListener('change', (e) => {
       const file = e.target.files?.[0];
@@ -1319,7 +1987,7 @@
 
     // Cmd+V 粘贴二维码截图
     document.addEventListener('paste', (e) => {
-      if (!$('view-download').classList.contains('active')) return;
+      if (!$('view-download')?.classList.contains('active')) return;
       const items = e.clipboardData?.items || [];
       for (const it of items) {
         if (it.type && it.type.startsWith('image/')) {
@@ -1333,7 +2001,13 @@
       }
     });
 
-    // 分享目录面包屑、筛选、收藏、下载与导出
+    // 分享目录面包屑、返回上级、筛选、收藏、下载与导出
+    $('btn-share-up').addEventListener('click', () => {
+      if (state.share.path.length <= 1) return;
+      const idx = state.share.path.length - 2;
+      const target = state.share.path[idx];
+      openShareDir(target.fid, target.name, idx);
+    });
     $('share-breadcrumbs').addEventListener('click', (e) => {
       const btn = e.target.closest('[data-share-crumb]');
       if (!btn) return;
@@ -1363,27 +2037,11 @@
           name: state.share.items[0]?.name || state.share.ref.share_id,
           is_file: false,
         });
-        toast(res.added ? '已收藏该分享链接' : '该链接已在收藏夹中', 'ok');
-      } catch (err) { toast('收藏失败：' + err.message, 'err'); }
+        notify(res.added ? '已收藏该分享链接' : '该链接已在收藏夹中', 'ok');
+        refreshLibrary();
+      } catch (err) { notify('收藏失败：' + err.message, 'err'); }
     });
-    $('btn-share-fav-file').addEventListener('click', async () => {
-      const chosen = state.share.items.filter((it) => state.share.selected.has(it.fid));
-      if (!chosen.length || !state.share.ref) return;
-      const first = chosen[0];
-      try {
-        const res = await api('POST', '/api/v1/favorites', {
-          pan_kind: state.share.ref.kind || 'quark',
-          share_id: state.share.ref.share_id,
-          passcode: state.share.ref.passcode || '',
-          start_fid: state.share.path[state.share.path.length - 1]?.fid || '0',
-          url: state.share.ref.raw_url || '',
-          name: first.name,
-          is_file: !first.is_dir,
-          fid: first.fid,
-        });
-        toast(res.added ? `已收藏 ${first.name}` : '该条目已在收藏夹中', 'ok');
-      } catch (err) { toast('收藏失败：' + err.message, 'err'); }
-    });
+    $('btn-share-fav-file').addEventListener('click', favoriteShareSelected);
 
     // 我的网盘：四网盘自由切换 + 阿里云盘资源库/备份盘切换
     $('drive-pan-bar').addEventListener('click', (e) => {
@@ -1403,6 +2061,11 @@
       state.drive.aliyunDriveType = btn.dataset.driveType;
       loadDriveDir('0', [{ fid: '0', name: state.drive.aliyunDriveType === 'backup' ? '备份盘根目录' : '资源库根目录' }]);
     });
+    $('btn-drive-up').addEventListener('click', () => {
+      if (state.drive.path.length <= 1) return;
+      const next = state.drive.path.slice(0, state.drive.path.length - 1);
+      loadDriveDir(next[next.length - 1].fid, next);
+    });
     $('drive-breadcrumbs').addEventListener('click', (e) => {
       const btn = e.target.closest('[data-drive-crumb]');
       if (!btn) return;
@@ -1420,22 +2083,10 @@
       if (e.target.checked) state.drive.items.forEach((it) => state.drive.selected.add(it.fid));
       renderDriveTable();
     });
-    $('btn-drive-download').addEventListener('click', async () => {
-      const chosen = state.drive.items.filter((it) => state.drive.selected.has(it.fid));
-      if (!chosen.length) return;
-      try {
-        const res = await api('POST', '/api/v1/drive/download', {
-          kind: state.drive.kind,
-          drive_type: state.drive.kind === 'aliyun' ? state.drive.aliyunDriveType : '',
-          entries: chosen,
-        });
-        toast(`已加入 ${res.count || 0} 个${panName(state.drive.kind)}下载任务`, 'ok');
-        switchView('tasks');
-      } catch (err) { toast('下载入队失败：' + err.message, 'err'); }
-    });
+    $('btn-drive-download').addEventListener('click', downloadDriveSelected);
     $('btn-drive-export').addEventListener('click', () => openExportModal('drive'));
 
-    // 文件表格通用点击（文件夹进入 + Shift 连选）
+    // 文件表格通用点击（文件夹进入 + Shift 连选 + 双击进入文件夹 + 右键菜单）
     function handleTableClick(e, scope) {
       const tr = e.target.closest('tr[data-fid]');
       if (!tr) return;
@@ -1445,11 +2096,8 @@
       const model = scope === 'share' ? state.share : state.drive;
 
       if (e.target.dataset.enterDir === '1' && isDir) {
-        if (scope === 'share') {
-          openShareDir(fid, tr.dataset.name);
-        } else {
-          loadDriveDir(fid, [...state.drive.path, { fid, name: tr.dataset.name }]);
-        }
+        if (scope === 'share') openShareDir(fid, tr.dataset.name);
+        else loadDriveDir(fid, [...state.drive.path, { fid, name: tr.dataset.name }]);
         return;
       }
 
@@ -1468,69 +2116,148 @@
       if (scope === 'share') renderShareTable();
       else renderDriveTable();
     }
-    $('share-file-tbody').addEventListener('click', (e) => handleTableClick(e, 'share'));
-    $('drive-file-tbody').addEventListener('click', (e) => handleTableClick(e, 'drive'));
 
-    // 任务筛选与操作
+    function handleTableDblClick(e, scope) {
+      const tr = e.target.closest('tr[data-fid]');
+      if (!tr || tr.dataset.dir !== '1') return;
+      if (scope === 'share') openShareDir(tr.dataset.fid, tr.dataset.name);
+      else loadDriveDir(tr.dataset.fid, [...state.drive.path, { fid: tr.dataset.fid, name: tr.dataset.name }]);
+    }
+
+    function handleTableContextMenu(e, scope) {
+      const tr = e.target.closest('tr[data-fid]');
+      if (!tr) return;
+      e.preventDefault();
+      const fid = tr.dataset.fid;
+      const model = scope === 'share' ? state.share : state.drive;
+      if (!model.selected.has(fid)) {
+        model.selected.clear();
+        model.selected.add(fid);
+        model.lastClickIdx = Number(tr.dataset.idx);
+        if (scope === 'share') renderShareTable();
+        else renderDriveTable();
+      }
+
+      if (scope === 'share') {
+        const kind = state.share.ref?.kind || 'quark';
+        const supportsFree = state.share.capabilities ? !!state.share.capabilities.transfer_free : (kind !== 'xunlei');
+        showContextMenu(e.clientX, e.clientY, [
+          { icon: 'download', label: '下载', onClick: () => downloadShareSelected('auto') },
+          {
+            icon: 'link',
+            label: '免转存下载',
+            disabled: !supportsFree,
+            title: kind === 'xunlei' ? '迅雷云盘官方协议不支持免转存直取' : '',
+            onClick: () => downloadShareSelected('transfer_free'),
+          },
+          { icon: 'folder', label: '转存下载', onClick: () => downloadShareSelected('save') },
+          { sep: true },
+          { icon: 'star', label: '收藏', onClick: favoriteShareSelected },
+          { icon: 'copy', label: '导出直链', onClick: () => openExportModal('share') },
+        ]);
+      } else {
+        showContextMenu(e.clientX, e.clientY, [
+          { icon: 'download', label: '下载选中', onClick: downloadDriveSelected },
+          { icon: 'copy', label: '导出直链', onClick: () => openExportModal('drive') },
+        ]);
+      }
+    }
+
+    $('share-file-tbody').addEventListener('click', (e) => handleTableClick(e, 'share'));
+    $('share-file-tbody').addEventListener('dblclick', (e) => handleTableDblClick(e, 'share'));
+    $('share-file-tbody').addEventListener('contextmenu', (e) => handleTableContextMenu(e, 'share'));
+
+    $('drive-file-tbody').addEventListener('click', (e) => handleTableClick(e, 'drive'));
+    $('drive-file-tbody').addEventListener('dblclick', (e) => handleTableDblClick(e, 'drive'));
+    $('drive-file-tbody').addEventListener('contextmenu', (e) => handleTableContextMenu(e, 'drive'));
+
+    // 任务筛选、折叠与操作（含右键菜单）
     $('task-filter-bar').addEventListener('click', (e) => {
-      const btn = e.target.closest('.seg-btn');
+      const btn = e.target.closest('.tab-btn');
       if (!btn) return;
       state.taskFilter = btn.dataset.taskFilter;
-      document.querySelectorAll('#task-filter-bar .seg-btn').forEach((b) => b.classList.toggle('active', b === btn));
+      document.querySelectorAll('#task-filter-bar .tab-btn').forEach((b) => b.classList.toggle('active', b === btn));
+      requestAnimationFrame(() => syncSlidingThumb('task-filter-bar', '.tab-underline', '.tab-btn.active'));
       renderTasks();
     });
-    $('btn-tasks-pause-all').addEventListener('click', () => api('POST', '/api/v1/tasks/pause-all').then(() => toast('已暂停全部任务')));
-    $('btn-tasks-resume-all').addEventListener('click', () => api('POST', '/api/v1/tasks/resume-all').then(() => toast('已恢复全部任务', 'ok')));
-    $('btn-tasks-clear-done').addEventListener('click', () => api('POST', '/api/v1/tasks/clear-completed').then((r) => { toast(`已清空 ${r.removed || 0} 条记录`); refreshTasks(); }));
-    $('btn-open-outdir').addEventListener('click', () => api('POST', '/api/v1/system/open-outdir').catch((e) => toast(e.message, 'err')));
+    $('btn-tasks-pause-all').addEventListener('click', () => api('POST', '/api/v1/tasks/pause-all').then(() => notify('已暂停全部任务')));
+    $('btn-tasks-resume-all').addEventListener('click', () => api('POST', '/api/v1/tasks/resume-all').then(() => notify('已恢复全部任务', 'ok')));
+    $('btn-tasks-clear-done').addEventListener('click', () => api('POST', '/api/v1/tasks/clear-completed').then((r) => { notify(`已清空 ${r.removed || 0} 条已完成记录`); refreshTasks(); }));
+    $('btn-open-outdir').addEventListener('click', () => api('POST', '/api/v1/system/open-outdir').catch((e) => notify(e.message, 'err')));
 
     $('task-list').addEventListener('click', async (e) => {
+      const batchActBtn = e.target.closest('[data-batch-act]');
+      if (batchActBtn) {
+        e.stopPropagation();
+        const act = batchActBtn.dataset.batchAct;
+        const ids = (batchActBtn.dataset.ids || '').split(',').filter(Boolean);
+        await Promise.all(ids.map((id) => api('POST', `/api/v1/tasks/${id}/${act}`).catch(() => {})));
+        notify(act === 'pause' ? '已暂停该批次任务' : '已恢复该批次任务', 'ok');
+        return;
+      }
+      const togglePan = e.target.closest('[data-toggle-pan]');
+      if (togglePan) {
+        const k = togglePan.dataset.togglePan;
+        if (state.collapsedPans.has(k)) state.collapsedPans.delete(k);
+        else state.collapsedPans.add(k);
+        renderTasks();
+        return;
+      }
+      const toggleBatch = e.target.closest('[data-toggle-batch]');
+      if (toggleBatch) {
+        const bk = toggleBatch.dataset.toggleBatch;
+        if (state.collapsedGroups.has(bk)) state.collapsedGroups.delete(bk);
+        else state.collapsedGroups.add(bk);
+        renderTasks();
+        return;
+      }
       const btn = e.target.closest('[data-task-act]');
       if (!btn) return;
-      const act = btn.dataset.taskAct;
-      const id = btn.dataset.id;
-      try {
-        if (act === 'pause') await api('POST', `/api/v1/tasks/${id}/pause`);
-        else if (act === 'resume') await api('POST', `/api/v1/tasks/${id}/resume`);
-        else if (act === 'cancel') {
-          await api('POST', `/api/v1/tasks/${id}/cancel`);
-          toast('任务已取消并清理临时残留', 'warn');
-        } else if (act === 'remove') {
-          await api('DELETE', `/api/v1/tasks/${id}`);
-        } else if (act === 'reveal') {
-          await api('POST', `/api/v1/tasks/${id}/reveal`);
-        } else if (act === 'play') {
-          await api('POST', `/api/v1/tasks/${id}/play`);
-          toast('已优先加速头部并拉起播放器', 'ok');
-        }
-      } catch (err) {
-        toast(err.message, 'err');
-      }
+      await runTaskAction(btn.dataset.taskAct, btn.dataset.id);
     });
 
-    // 收藏与历史页
-    $('library-tab-bar').addEventListener('click', (e) => {
-      const btn = e.target.closest('.seg-btn');
-      if (!btn) return;
-      const tab = btn.dataset.libTab;
-      document.querySelectorAll('#library-tab-bar .seg-btn').forEach((b) => b.classList.toggle('active', b === btn));
-      $('subpanel-lib-favorites').classList.toggle('active', tab === 'favorites');
-      $('subpanel-lib-shares').classList.toggle('active', tab === 'shares');
-      $('subpanel-lib-downloads').classList.toggle('active', tab === 'downloads');
-      $('btn-probe-favorites').classList.toggle('hidden', tab !== 'favorites');
-      $('btn-clear-share-history').classList.toggle('hidden', tab !== 'shares');
-      $('btn-clear-dl-history').classList.toggle('hidden', tab !== 'downloads');
+    $('task-list').addEventListener('contextmenu', (e) => {
+      const card = e.target.closest('.task-card[data-task-id]');
+      if (!card) return;
+      const t = state.tasks.get(card.dataset.taskId);
+      if (!t) return;
+      e.preventDefault();
+      const canPlay = !!(state.platform && state.platform.vlc_available) && isVideoName(t.name) && (t.state === 'downloading' || t.state === 'paused' || t.state === 'completed');
+      const canReveal = !!(state.platform && state.platform.can_reveal) && t.state !== 'cancelled';
+      const items = [];
+      if (t.state === 'downloading' || t.state === 'queued') {
+        items.push({ icon: 'pause', label: '暂停任务', onClick: () => runTaskAction('pause', t.id) });
+      }
+      if (t.state === 'paused' || t.state === 'failed') {
+        items.push({ icon: 'play', label: '恢复任务', onClick: () => runTaskAction('resume', t.id) });
+      }
+      if (canPlay) {
+        items.push({ icon: 'play', label: '边下边播 (VLC)', onClick: () => runTaskAction('play', t.id) });
+      }
+      if (canReveal) {
+        items.push({ icon: 'folder', label: '打开文件所在目录', onClick: () => runTaskAction('reveal', t.id) });
+      }
+      if (items.length) items.push({ sep: true });
+      if (t.state === 'downloading' || t.state === 'queued' || t.state === 'paused') {
+        items.push({ icon: 'close', label: '取消任务', danger: true, onClick: () => runTaskAction('cancel', t.id) });
+      } else {
+        items.push({ icon: 'trash', label: '移除记录', onClick: () => runTaskAction('remove', t.id) });
+        items.push({ icon: 'trash', label: '移除并删除本地文件', danger: true, onClick: () => runTaskAction('delete_file', t.id) });
+      }
+      showContextMenu(e.clientX, e.clientY, items);
     });
+
+    // 收藏夹、解析历史、下载历史弹窗内操作
     $('btn-probe-favorites').addEventListener('click', async () => {
-      toast('正在批量检测四网盘收藏有效性…');
+      island.showStage('正在批量检测四网盘收藏有效性…');
       try {
         await api('POST', '/api/v1/favorites/probe');
         await refreshLibrary();
-        toast('有效性检测完成', 'ok');
-      } catch (err) { toast('检测失败：' + err.message, 'err'); }
+        notify('收藏有效性检测完成', 'ok');
+      } catch (err) { notify('检测失败：' + err.message, 'err'); }
     });
-    $('btn-clear-share-history').addEventListener('click', () => api('DELETE', '/api/v1/history?type=shares').then(refreshLibrary));
-    $('btn-clear-dl-history').addEventListener('click', () => api('DELETE', '/api/v1/history?type=downloads').then(refreshLibrary));
+    $('btn-clear-share-history').addEventListener('click', () => api('DELETE', '/api/v1/history?type=shares').then(() => { refreshLibrary(); notify('已清空解析历史'); }));
+    $('btn-clear-dl-history').addEventListener('click', () => api('DELETE', '/api/v1/history?type=downloads').then(() => { refreshLibrary(); notify('已清空下载历史'); }));
 
     $('favorites-list').addEventListener('click', async (e) => {
       const btn = e.target.closest('[data-fav-act]');
@@ -1542,6 +2269,7 @@
         const u = entry.url || buildShareURL(entry.pan_kind, entry.share_id);
         $('share-url-input').value = u;
         $('share-pwd-input').value = entry.passcode || '';
+        closeModal('modal-favorites');
         switchView('download');
         document.querySelector('[data-dl-tab="share"]').click();
         parseShare(u, entry.passcode || '');
@@ -1567,6 +2295,7 @@
         const u = buildShareURL(h.pan_kind, h.pwd_id);
         $('share-url-input').value = u;
         $('share-pwd-input').value = h.passcode || '';
+        closeModal('modal-share-history');
         switchView('download');
         document.querySelector('[data-dl-tab="share"]').click();
         parseShare(u, h.passcode || '');
@@ -1584,11 +2313,11 @@
       if (!btn) return;
       const r = state.dlHistory[Number(btn.dataset.idx)];
       if (r && r.path) {
-        api('POST', '/api/v1/system/reveal', { path: r.path }).catch((err) => toast(err.message, 'err'));
+        api('POST', '/api/v1/system/reveal', { path: r.path }).catch((err) => notify(err.message, 'err'));
       }
     });
 
-    // 账号页：四网盘 Tab 切换、总览卡跳转与各登录入口
+    // 登录页：四网盘 Tab 切换、总览卡跳转与各登录入口
     $('account-pan-tabs').addEventListener('click', (e) => {
       const btn = e.target.closest('[data-acc-pan]');
       if (btn) selectAccountTab(btn.dataset.accPan);
@@ -1604,24 +2333,24 @@
     $('btn-copy-snippet').addEventListener('click', async () => {
       try {
         await navigator.clipboard.writeText($('modal-cookie-snippet').textContent || '');
-        toast('控制台命令已复制，在目标网盘页面按 F12 粘贴执行即可', 'ok');
-      } catch (_) { toast('复制失败，请手动复制', 'warn'); }
+        notify('控制台命令已复制', 'ok');
+      } catch (_) { notify('复制失败，请手动复制', 'warn'); }
     });
 
     $('btn-submit-cookie').addEventListener('click', async () => {
       const kind = state.accountTab;
       const raw = $('cookie-input').value.trim();
       const remark = $('cookie-remark').value.trim();
-      if (!raw) { toast('请先粘贴登录凭据', 'warn'); return; }
+      if (!raw) { notify('请先粘贴登录凭据', 'warn'); return; }
       try {
         const res = await api('POST', '/api/v1/accounts/cookie', { kind, cookie: raw, credential: raw, remark });
         let msg = `${panName(kind)}账号「${res.account?.nick || res.account?.key}」已加密保存`;
-        if (res.short_lived) msg += '（短期 access_token，建议扫码获取长效刷新令牌）';
-        toast(msg, 'ok');
+        if (res.short_lived) msg += '（短期 token，建议扫码获取长效刷新令牌）';
+        notify(msg, 'ok');
         closeModal('modal-cookie');
         await refreshAccounts(kind);
         if (state.drive.kind === kind) loadDriveDir('0', [{ fid: '0', name: '全部文件' }]);
-      } catch (err) { toast('导入失败：' + err.message, 'err'); }
+      } catch (err) { notify('导入失败：' + err.message, 'err'); }
     });
 
     // 迅雷短信登录
@@ -1635,27 +2364,27 @@
     });
     $('btn-xl-sms-send').addEventListener('click', async () => {
       const mobile = $('xl-sms-mobile').value.trim();
-      if (!mobile) { toast('请输入 11 位手机号', 'warn'); return; }
+      if (!mobile) { notify('请输入 11 位手机号', 'warn'); return; }
       $('xl-sms-verify-alert').classList.add('hidden');
       try {
         const res = await api('POST', '/api/v1/accounts/xunlei/sms/send', { mobile });
         state.xlSMS.sessionId = res.session_id;
         startSMSCountdown(60);
-        toast('短信验证码已发送，请查收手机短信', 'ok');
+        notify('短信验证码已发送，请查收手机短信', 'ok');
       } catch (err) {
         if (err.data && err.data.verification_required) {
           $('xl-sms-verify-msg').textContent = err.message;
           $('xl-sms-verify-alert').classList.remove('hidden');
         } else {
-          toast('发送失败：' + err.message, 'err');
+          notify('发送失败：' + err.message, 'err');
         }
       }
     });
     $('btn-xl-sms-verify').addEventListener('click', async () => {
       const code = $('xl-sms-code').value.trim();
       const remark = $('xl-sms-remark').value.trim();
-      if (!state.xlSMS.sessionId) { toast('请先发送短信验证码', 'warn'); return; }
-      if (!code) { toast('请输入短信验证码', 'warn'); return; }
+      if (!state.xlSMS.sessionId) { notify('请先发送短信验证码', 'warn'); return; }
+      if (!code) { notify('请输入短信验证码', 'warn'); return; }
       $('xl-sms-verify-alert').classList.add('hidden');
       try {
         const res = await api('POST', '/api/v1/accounts/xunlei/sms/verify', {
@@ -1664,7 +2393,7 @@
           remark,
         });
         state.xlSMS.sessionId = '';
-        toast(`迅雷云盘登录成功：${res.account?.nick || res.account?.key}`, 'ok');
+        notify(`迅雷云盘登录成功：${res.account?.nick || res.account?.key}`, 'ok');
         closeModal('modal-xunlei-sms');
         await refreshAccounts('xunlei');
         if (state.drive.kind === 'xunlei') loadDriveDir('0', [{ fid: '0', name: '全部文件' }]);
@@ -1673,7 +2402,7 @@
           $('xl-sms-verify-msg').textContent = err.message;
           $('xl-sms-verify-alert').classList.remove('hidden');
         } else {
-          toast('验证失败：' + err.message, 'err');
+          notify('验证失败：' + err.message, 'err');
         }
       }
     });
@@ -1693,12 +2422,12 @@
       const username = $('xl-pwd-user').value.trim();
       const password = $('xl-pwd-pass').value;
       const remark = $('xl-pwd-remark').value.trim();
-      if (!username || !password) { toast('请输入迅雷账号和密码', 'warn'); return; }
+      if (!username || !password) { notify('请输入迅雷账号和密码', 'warn'); return; }
       $('xl-pwd-verify-alert').classList.add('hidden');
       try {
         const res = await api('POST', '/api/v1/accounts/xunlei/password', { username, password, remark });
         $('xl-pwd-pass').value = '';
-        toast(`迅雷云盘登录成功：${res.account?.nick || res.account?.key}`, 'ok');
+        notify(`迅雷云盘登录成功：${res.account?.nick || res.account?.key}`, 'ok');
         closeModal('modal-xunlei-pwd');
         await refreshAccounts('xunlei');
         if (state.drive.kind === 'xunlei') loadDriveDir('0', [{ fid: '0', name: '全部文件' }]);
@@ -1707,18 +2436,19 @@
           $('xl-pwd-verify-msg').textContent = err.message;
           $('xl-pwd-verify-alert').classList.remove('hidden');
         } else {
-          toast('登录失败：' + err.message, 'err');
+          notify('登录失败：' + err.message, 'err');
         }
       }
     });
 
     $('btn-validate-primary').addEventListener('click', async () => {
       const kind = state.accountTab;
+      island.showStage(`正在校验${panName(kind)}登录态…`);
       try {
         const res = await api('POST', '/api/v1/accounts/validate', { kind });
-        toast(res.ok ? `${panName(kind)}登录态有效：${res.nick || ''}` : `${panName(kind)}登录态失效：${res.error || ''}`, res.ok ? 'ok' : 'err');
+        notify(res.ok ? `${panName(kind)}登录态有效：${res.nick || ''}` : `${panName(kind)}登录态失效：${res.error || ''}`, res.ok ? 'ok' : 'err');
         refreshAccounts(kind);
-      } catch (err) { toast(err.message, 'err'); }
+      } catch (err) { notify(err.message, 'err'); }
     });
 
     $('active-pan-account-list').addEventListener('click', async (e) => {
@@ -1730,7 +2460,7 @@
       try {
         if (act === 'switch') {
           await api('POST', '/api/v1/accounts/switch', { kind, key });
-          toast(`已切换${panName(kind)}主账号`, 'ok');
+          notify(`已切换${panName(kind)}主账号`, 'ok');
           await refreshAccounts(kind);
           if (state.drive.kind === kind) loadDriveDir('0', [{ fid: '0', name: '全部文件' }]);
         } else if (act === 'remark') {
@@ -1742,15 +2472,15 @@
         } else if (act === 'export') {
           const res = await api('POST', '/api/v1/accounts/export', { kind, key });
           await navigator.clipboard.writeText(res.credential || res.cookie || '');
-          toast(`${panName(kind)}凭据已复制到剪贴板`, 'ok');
+          notify(`${panName(kind)}凭据已复制到剪贴板`, 'ok');
         } else if (act === 'delete') {
           if (window.confirm(`确定删除${panName(kind)}账号 ${key} 吗？`)) {
             await api('DELETE', `/api/v1/accounts?kind=${encodeURIComponent(kind)}&key=${encodeURIComponent(key)}`);
-            toast('账号已删除', 'warn');
+            notify('账号已删除', 'warn');
             refreshAccounts(kind);
           }
         }
-      } catch (err) { toast(err.message, 'err'); }
+      } catch (err) { notify(err.message, 'err'); }
     });
 
     // 设置与日志（四网盘独立并发滑块）
@@ -1777,7 +2507,7 @@
       });
     }
     $('btn-settings-open-dir').addEventListener('click', () => {
-      api('POST', '/api/v1/system/open-outdir').catch((e) => toast(e.message, 'err'));
+      api('POST', '/api/v1/system/open-outdir').catch((e) => notify(e.message, 'err'));
     });
     $('btn-save-settings').addEventListener('click', async () => {
       const activeTierBtn = document.querySelector('.tier-btn.active');
@@ -1799,8 +2529,8 @@
         const res = await api('PUT', '/api/v1/settings', payload);
         state.settings = res.settings;
         applySettingsToUI(state.settings);
-        toast('设置已保存并立即生效', 'ok');
-      } catch (err) { toast('保存失败：' + err.message, 'err'); }
+        notify('设置已保存并立即生效', 'ok');
+      } catch (err) { notify('保存失败：' + err.message, 'err'); }
     });
 
     $('log-level-filter').addEventListener('change', renderLogs);
@@ -1809,14 +2539,14 @@
       const txt = state.logs.map((e) => `${e.time} [${e.level}] ${e.message}`).join('\n');
       try {
         await navigator.clipboard.writeText(txt);
-        toast('脱敏日志已复制', 'ok');
-      } catch (_) { toast('复制失败', 'err'); }
+        notify('脱敏日志已复制', 'ok');
+      } catch (_) { notify('复制失败', 'err'); }
     });
     $('btn-clear-logs').addEventListener('click', async () => {
       await api('DELETE', '/api/v1/logs');
       state.logs = [];
       renderLogs();
-      toast('日志已清空');
+      notify('日志已清空');
     });
 
     // 导出弹窗格式切换与复制
@@ -1834,8 +2564,8 @@
     $('btn-copy-export').addEventListener('click', async () => {
       try {
         await navigator.clipboard.writeText($('export-output').value);
-        toast('已复制到剪贴板', 'ok');
-      } catch (_) { toast('复制失败，请手动全选复制', 'warn'); }
+        notify('已复制到剪贴板', 'ok');
+      } catch (_) { notify('复制失败，请手动全选复制', 'warn'); }
     });
 
     // 通用关闭模态框
@@ -1848,6 +2578,8 @@
   }
 
   document.addEventListener('DOMContentLoaded', () => {
+    initShellMode();
+    island.init();
     bindEvents();
     bootstrap();
     connectSSE();

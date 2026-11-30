@@ -993,3 +993,321 @@ func TestServerQRAndSMSConcurrencyReentryAndSessionCap(t *testing.T) {
 		t.Fatalf("newest QR session %s should still be alive, got %s", lastSID, newPoll.Body.String())
 	}
 }
+
+func TestStage1SettingsThemePersistenceAndWebUIParity(t *testing.T) {
+	dataDir := t.TempDir()
+	newApp := func() *server.AppService {
+		t.Helper()
+		app, err := server.NewAppService(server.AppConfig{
+			Version:           "2.4.4",
+			DataDir:           dataDir,
+			DisableSleepGuard: true,
+			DisableKeepAlive:  true,
+			DisableMoov:       true,
+		})
+		if err != nil {
+			t.Fatalf("NewAppService: %v", err)
+		}
+		return app
+	}
+
+	app := newApp()
+	h := server.NewHTTPServer(app).Handler()
+
+	// 1) Settings.Theme 默认值、有效值持久化与非法值归一化校验
+	if got := app.Settings().Get().Theme; got != appstore.ThemeSystem {
+		t.Fatalf("default theme = %q, want %q", got, appstore.ThemeSystem)
+	}
+	for _, want := range []string{appstore.ThemeDark, appstore.ThemeLight, appstore.ThemeSystem} {
+		s := app.Settings().Get()
+		s.Theme = want
+		rec := doAPIReq(t, h, http.MethodPut, "/api/v1/settings", s, true)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("PUT theme=%s got %d: %s", want, rec.Code, rec.Body.String())
+		}
+		if got := app.Settings().Get().Theme; got != want {
+			t.Fatalf("after PUT theme=%s got %q", want, got)
+		}
+	}
+	// 写入非法主题值应自动归一化为 system
+	badTheme := app.Settings().Get()
+	badTheme.Theme = "neon-invalid"
+	rec := doAPIReq(t, h, http.MethodPut, "/api/v1/settings", badTheme, true)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT invalid theme got %d", rec.Code)
+	}
+	if got := app.Settings().Get().Theme; got != appstore.ThemeSystem {
+		t.Fatalf("invalid theme normalized to %q, want %q", got, appstore.ThemeSystem)
+	}
+	// 保存 dark 后重启实例验证落盘持久化
+	darkSet := app.Settings().Get()
+	darkSet.Theme = appstore.ThemeDark
+	if rec := doAPIReq(t, h, http.MethodPut, "/api/v1/settings", darkSet, true); rec.Code != http.StatusOK {
+		t.Fatalf("PUT dark theme failed: %d", rec.Code)
+	}
+	app.Shutdown(context.Background())
+
+	app2 := newApp()
+	defer app2.Shutdown(context.Background())
+	if got := app2.Settings().Get().Theme; got != appstore.ThemeDark {
+		t.Fatalf("reloaded theme = %q, want %q", got, appstore.ThemeDark)
+	}
+
+	// 2) WebUI 1:1 视觉令牌、纯 SVG 精灵、5 导航页、迷你窗、桌面标题栏与灵动岛校验
+	h2 := server.NewHTTPServer(app2).Handler()
+	htmlBody := doAPIReq(t, h2, http.MethodGet, "/", nil, false).Body.String()
+	cssBody := doAPIReq(t, h2, http.MethodGet, "/assets/style.css", nil, false).Body.String()
+	jsBody := doAPIReq(t, h2, http.MethodGet, "/assets/app.js", nil, false).Body.String()
+
+	for _, needle := range []string{
+		"desktop-titlebar",
+		"mini-shell",
+		"mini-speed",
+		"mini-done",
+		"mini-rem",
+		"打开主窗口",
+		"id=\"island\"",
+		"view-download",
+		"view-tasks",
+		"view-settings",
+		"view-accounts",
+		"view-about",
+		"icon-download",
+		"icon-activity",
+		"icon-settings",
+		"icon-user",
+		"icon-help",
+		"icon-refresh",
+		"https://github.com/east90/gezi-download-webui",
+		"https://github.com/huaotem-bot/GeZi-downloader",
+	} {
+		if !strings.Contains(htmlBody, needle) {
+			t.Fatalf("index.html missing expected Stage 1 marker %q", needle)
+		}
+	}
+
+	for _, needle := range []string{
+		"#EBEEF5",
+		"#1A1D23",
+		"#4F6BED",
+		"#5B74F0",
+		"#1F2430",
+		"#E8EAF0",
+		"::view-transition-new(root)",
+		".lane-strip",
+		".mini-shell",
+		".island-host",
+		".pan-group",
+		".batch-group",
+	} {
+		if !strings.Contains(cssBody, needle) {
+			t.Fatalf("style.css missing expected WPF token/class %q", needle)
+		}
+	}
+
+	for _, needle := range []string{
+		"startViewTransition",
+		"__GEZI_DESKTOP__",
+		"enqueueBatch",
+		"已加入下载队列",
+		"renderMiniDashboard",
+		"group_id",
+		"group_name",
+	} {
+		if !strings.Contains(jsBody, needle) {
+			t.Fatalf("app.js missing expected Stage 1 interaction marker %q", needle)
+		}
+	}
+
+	for _, banned := range []string{"unpkg.com", "jsdelivr.net", "fonts.googleapis.com", "cdnjs.cloudflare.com"} {
+		if strings.Contains(htmlBody, banned) || strings.Contains(cssBody, banned) || strings.Contains(jsBody, banned) {
+			t.Fatalf("WebUI assets must not reference external CDN %q", banned)
+		}
+	}
+}
+
+func TestStage1TaskBatchGroupingAndPersistence(t *testing.T) {
+	fileData, _ := makeDeterministicData(64 * 1024)
+	mockMux := http.NewServeMux()
+	var mockSrvURL string
+
+	mockMux.HandleFunc("/account/info", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"success": true,
+			"data":    map[string]any{"nickname": "GroupTester", "id": "uid_grp"},
+		})
+	})
+	mockMux.HandleFunc("/1/clouddrive/file/download", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			FIDs []string `json:"fids"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		fid := "f1"
+		if len(body.FIDs) > 0 {
+			fid = body.FIDs[0]
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"status": 200, "code": 0,
+			"data": []map[string]any{{
+				"fid":          fid,
+				"file_name":    fid + ".bin",
+				"size":         int64(len(fileData)),
+				"download_url": mockSrvURL + "/cdn/file?fid=" + fid,
+			}},
+		})
+	})
+	mockMux.HandleFunc("/cdn/file", func(w http.ResponseWriter, r *http.Request) {
+		s, e, ok := parseRangeHeader(r.Header.Get("Range"), int64(len(fileData)))
+		if !ok {
+			w.Header().Set("Content-Length", strconv.Itoa(len(fileData)))
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(fileData)
+			return
+		}
+		writeRangeSlice(w, r, fileData, s, e, `"etag-grp"`, 0, nil)
+	})
+
+	mockSrv, _, mockTr := newMemTLSServer(mockMux)
+	mockSrvURL = mockSrv.URL
+	defer func() {
+		mockTr.CloseIdleConnections()
+		mockSrv.Close()
+	}()
+
+	dataDir := t.TempDir()
+	newApp := func() *server.AppService {
+		t.Helper()
+		app, err := server.NewAppService(server.AppConfig{
+			Version:   "2.4.4",
+			DataDir:   dataDir,
+			Transport: mockTr,
+			QuarkOpts: quark.ClientOptions{
+				APIBase:     mockSrv.URL,
+				AccountURL:  mockSrv.URL + "/account/info",
+				ConfigURL:   mockSrv.URL + "/1/clouddrive/config",
+				MinInterval: -1,
+			},
+			DisableSleepGuard: true,
+			DisableKeepAlive:  true,
+			DisableMoov:       true,
+		})
+		if err != nil {
+			t.Fatalf("NewAppService: %v", err)
+		}
+		return app
+	}
+
+	app := newApp()
+	h := server.NewHTTPServer(app).Handler()
+
+	// 先导入测试账号
+	ckRec := doAPIReq(t, h, http.MethodPost, "/api/v1/accounts/cookie", map[string]any{
+		"kind":   "quark",
+		"cookie": "__pus=GRP_PUS; __puus=GRP_PUUS",
+	}, true)
+	if ckRec.Code != http.StatusOK {
+		t.Fatalf("import cookie failed: %d %s", ckRec.Code, ckRec.Body.String())
+	}
+
+	// 1) 提交分享多文件批次：同批次两文件应共享相同 GroupID 与 GroupName
+	shareReq1 := map[string]any{
+		"ref":    provider.ShareRef{Kind: provider.PanQuark, ShareID: "sh_grp_1"},
+		"stoken": "st_ok",
+		"mode":   "transfer_free",
+		"entries": []provider.FileEntry{
+			{FID: "f_a", Name: "alpha.bin", Size: int64(len(fileData)), Token: "t_a"},
+			{FID: "f_b", Name: "beta.bin", Size: int64(len(fileData)), Token: "t_b"},
+		},
+	}
+	r1 := doAPIReq(t, h, http.MethodPost, "/api/v1/share/download", shareReq1, true)
+	if r1.Code != http.StatusOK {
+		t.Fatalf("share download #1 got %d: %s", r1.Code, r1.Body.String())
+	}
+	var resp1 struct {
+		GroupID   string              `json:"group_id"`
+		GroupName string              `json:"group_name"`
+		Tasks     []engine.TaskRecord `json:"tasks"`
+	}
+	if err := json.Unmarshal(r1.Body.Bytes(), &resp1); err != nil {
+		t.Fatalf("decode resp1: %v", err)
+	}
+	if resp1.GroupID == "" || resp1.GroupName == "" || len(resp1.Tasks) != 2 {
+		t.Fatalf("unexpected batch #1 resp: %+v", resp1)
+	}
+	if resp1.Tasks[0].GroupID != resp1.GroupID || resp1.Tasks[1].GroupID != resp1.GroupID {
+		t.Fatalf("batch #1 tasks do not share GroupID: %+v", resp1.Tasks)
+	}
+	if resp1.Tasks[0].GroupName != resp1.GroupName || resp1.Tasks[1].GroupName != resp1.GroupName {
+		t.Fatalf("batch #1 tasks do not share GroupName: %+v", resp1.Tasks)
+	}
+
+	// 2) 重复提交同名批次：应分配不同 GroupID 并自动追加 " (2)" 后缀
+	r2 := doAPIReq(t, h, http.MethodPost, "/api/v1/share/download", shareReq1, true)
+	if r2.Code != http.StatusOK {
+		t.Fatalf("share download #2 got %d: %s", r2.Code, r2.Body.String())
+	}
+	var resp2 struct {
+		GroupID   string              `json:"group_id"`
+		GroupName string              `json:"group_name"`
+		Tasks     []engine.TaskRecord `json:"tasks"`
+	}
+	_ = json.Unmarshal(r2.Body.Bytes(), &resp2)
+	if resp2.GroupID == "" || resp2.GroupID == resp1.GroupID {
+		t.Fatalf("duplicate batch should get distinct GroupID: %q vs %q", resp2.GroupID, resp1.GroupID)
+	}
+	wantDupName := resp1.GroupName + " (2)"
+	if resp2.GroupName != wantDupName {
+		t.Fatalf("duplicate batch GroupName = %q, want %q", resp2.GroupName, wantDupName)
+	}
+
+	// 3) 我的网盘单文件下载批次
+	r3 := doAPIReq(t, h, http.MethodPost, "/api/v1/drive/download", map[string]any{
+		"kind": "quark",
+		"entries": []provider.FileEntry{
+			{FID: "own_1", Name: "report.bin", Size: int64(len(fileData))},
+		},
+	}, true)
+	if r3.Code != http.StatusOK {
+		t.Fatalf("drive download got %d: %s", r3.Code, r3.Body.String())
+	}
+	var resp3 struct {
+		GroupID   string              `json:"group_id"`
+		GroupName string              `json:"group_name"`
+		Tasks     []engine.TaskRecord `json:"tasks"`
+	}
+	_ = json.Unmarshal(r3.Body.Bytes(), &resp3)
+	if resp3.GroupID == "" || resp3.GroupName != "report.bin" || len(resp3.Tasks) != 1 || resp3.Tasks[0].GroupID != resp3.GroupID {
+		t.Fatalf("unexpected drive batch resp: %+v", resp3)
+	}
+
+	// 等待任务落盘完成再重启校验 tasks.json 持久化
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		allDone := true
+		for _, tk := range app.Scheduler().List() {
+			if tk.State != engine.StateCompleted {
+				allDone = false
+				break
+			}
+		}
+		if allDone {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	app.Shutdown(context.Background())
+
+	app2 := newApp()
+	defer app2.Shutdown(context.Background())
+	reloaded := app2.Scheduler().List()
+	if len(reloaded) != 5 {
+		t.Fatalf("reloaded tasks count = %d, want 5", len(reloaded))
+	}
+	byID := make(map[string]engine.TaskRecord, len(reloaded))
+	for _, tk := range reloaded {
+		byID[tk.ID] = tk
+	}
+	if byID[resp1.Tasks[0].ID].GroupID != resp1.GroupID || byID[resp2.Tasks[0].ID].GroupName != wantDupName || byID[resp3.Tasks[0].ID].GroupName != "report.bin" {
+		t.Fatalf("GroupID/GroupName did not persist across restart: %+v", reloaded)
+	}
+}

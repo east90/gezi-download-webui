@@ -6,12 +6,15 @@ package server
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"net/http"
 	"os"
 	"path"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"gezi/core/appstore"
 	"gezi/core/export"
@@ -25,6 +28,59 @@ import (
 type expandedItem struct {
 	Entry   provider.FileEntry
 	RelPath string
+}
+
+func newTaskGroupID() string {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err == nil {
+		return "grp_" + hex.EncodeToString(b[:])
+	}
+	return fmt.Sprintf("grp_%d", time.Now().UnixNano())
+}
+
+// allocateTaskGroup 为同一次提交的下载批次分配唯一的 GroupID 与可读 GroupName，并在同网盘已有批次重名时自动追加序号后缀。
+func (s *HTTPServer) allocateTaskGroup(kind provider.PanKind, entries []provider.FileEntry, explicitName, fallback string) (string, string) {
+	base := strings.TrimSpace(explicitName)
+	if base == "" {
+		if len(entries) == 1 {
+			base = strings.TrimSpace(entries[0].Name)
+		} else if len(entries) > 1 {
+			first := ""
+			for _, e := range entries {
+				if e.IsDir && strings.TrimSpace(e.Name) != "" {
+					first = strings.TrimSpace(e.Name)
+					break
+				}
+			}
+			if first == "" {
+				first = strings.TrimSpace(entries[0].Name)
+			}
+			if first != "" {
+				base = fmt.Sprintf("%s 等 %d 项", first, len(entries))
+			}
+		}
+	}
+	if base == "" {
+		base = strings.TrimSpace(fallback)
+	}
+	if base == "" {
+		base = kind.DisplayName() + "下载"
+	}
+
+	used := make(map[string]struct{})
+	for _, t := range s.app.scheduler.List() {
+		if t.PanKind == kind && t.GroupName != "" {
+			used[t.GroupName] = struct{}{}
+		}
+	}
+	name := base
+	for idx := 2; ; idx++ {
+		if _, exists := used[name]; !exists {
+			break
+		}
+		name = fmt.Sprintf("%s (%d)", base, idx)
+	}
+	return newTaskGroupID(), name
 }
 
 // ---------------- 四网盘分享解析、目录浏览、下载与导出 ----------------
@@ -254,10 +310,11 @@ func (s *HTTPServer) handleShareDir(w http.ResponseWriter, r *http.Request) {
 // POST /api/v1/share/download
 func (s *HTTPServer) handleShareDownload(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Ref     provider.ShareRef    `json:"ref"`
-		Stoken  string               `json:"stoken"`
-		Entries []provider.FileEntry `json:"entries"`
-		Mode    string               `json:"mode"` // auto / transfer_free / save
+		Ref       provider.ShareRef    `json:"ref"`
+		Stoken    string               `json:"stoken"`
+		Entries   []provider.FileEntry `json:"entries"`
+		Mode      string               `json:"mode"` // auto / transfer_free / save
+		GroupName string               `json:"group_name,omitempty"`
 	}
 	if err := decodeJSON(w, r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -296,6 +353,8 @@ func (s *HTTPServer) handleShareDownload(w http.ResponseWriter, r *http.Request)
 	extra := make(map[string]string)
 	prof.ApplyHeaders(extra)
 
+	groupID, groupName := s.allocateTaskGroup(kind, body.Entries, body.GroupName, body.Ref.ShareID)
+
 	enqueued := make([]engine.TaskRecord, 0, len(expanded))
 	for _, ef := range expanded {
 		entry := ef.Entry
@@ -306,6 +365,8 @@ func (s *HTTPServer) handleShareDownload(w http.ResponseWriter, r *http.Request)
 		}
 
 		rec, qerr := s.app.scheduler.Enqueue(engine.EnqueueRequest{
+			GroupID:      groupID,
+			GroupName:    groupName,
 			Name:         entry.Name,
 			RelDir:       splitRelDir(ef.RelPath),
 			PanKind:      kind,
@@ -328,11 +389,13 @@ func (s *HTTPServer) handleShareDownload(w http.ResponseWriter, r *http.Request)
 		enqueued = append(enqueued, rec)
 	}
 
-	s.app.logs.Info(fmt.Sprintf("已入队 %d 个%s分享下载任务（mode=%s）", len(enqueued), kind.DisplayName(), mode))
+	s.app.logs.Info(fmt.Sprintf("已入队 %d 个%s分享下载任务（mode=%s，批次=%s）", len(enqueued), kind.DisplayName(), mode, groupName))
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":    true,
-		"count": len(enqueued),
-		"tasks": enqueued,
+		"ok":         true,
+		"count":      len(enqueued),
+		"group_id":   groupID,
+		"group_name": groupName,
+		"tasks":      enqueued,
 	})
 }
 
@@ -716,6 +779,7 @@ func (s *HTTPServer) handleDriveDownload(w http.ResponseWriter, r *http.Request)
 		Kind      string               `json:"kind"`
 		DriveType string               `json:"drive_type"`
 		Entries   []provider.FileEntry `json:"entries"`
+		GroupName string               `json:"group_name,omitempty"`
 	}
 	if err := decodeJSON(w, r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -741,6 +805,8 @@ func (s *HTTPServer) handleDriveDownload(w http.ResponseWriter, r *http.Request)
 	extra := make(map[string]string)
 	prof.ApplyHeaders(extra)
 
+	groupID, groupName := s.allocateTaskGroup(kind, body.Entries, body.GroupName, kind.DisplayName())
+
 	enqueued := make([]engine.TaskRecord, 0, len(expanded))
 	for _, ef := range expanded {
 		entry := ef.Entry
@@ -755,6 +821,8 @@ func (s *HTTPServer) handleDriveDownload(w http.ResponseWriter, r *http.Request)
 			entry.Token = driveID
 		}
 		rec, qerr := s.app.scheduler.Enqueue(engine.EnqueueRequest{
+			GroupID:      groupID,
+			GroupName:    groupName,
 			Name:         entry.Name,
 			RelDir:       splitRelDir(ef.RelPath),
 			PanKind:      kind,
@@ -774,11 +842,13 @@ func (s *HTTPServer) handleDriveDownload(w http.ResponseWriter, r *http.Request)
 		}
 		enqueued = append(enqueued, rec)
 	}
-	s.app.logs.Info(fmt.Sprintf("已入队 %d 个%s自有网盘下载任务", len(enqueued), kind.DisplayName()))
+	s.app.logs.Info(fmt.Sprintf("已入队 %d 个%s自有网盘下载任务（批次=%s）", len(enqueued), kind.DisplayName(), groupName))
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":    true,
-		"count": len(enqueued),
-		"tasks": enqueued,
+		"ok":         true,
+		"count":      len(enqueued),
+		"group_id":   groupID,
+		"group_name": groupName,
+		"tasks":      enqueued,
 	})
 }
 
