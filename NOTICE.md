@@ -2,9 +2,10 @@
 
 ## Upstream Project Attribution
 
-**GeZi-Web** is a cross-platform port and clean-room architectural rewrite derived from the open-source project:
+**GeZi-Web** ([https://github.com/east90/gezi-download-webui](https://github.com/east90/gezi-download-webui)) is a cross-platform port and clean-room architectural rewrite derived from and aligned to the **v2.4.4** baseline of the open-source project:
 
-- **Upstream Project**: [GeZi-downloader](https://github.com/huaotem-bot/GeZi-downloader)
+- **This Repository**: [gezi-download-webui](https://github.com/east90/gezi-download-webui) (`v2.4.4`)
+- **Upstream Project**: [GeZi-downloader](https://github.com/huaotem-bot/GeZi-downloader) (`v2.4.4` baseline)
 - **Original Copyright**: `Copyright (C) 2026 Yi Yuan`
 - **Original License**: GNU Affero General Public License v3.0 (`AGPL-3.0-or-later`)
 

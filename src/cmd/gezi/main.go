@@ -23,7 +23,7 @@ import (
 )
 
 // Version 为 GeZi-Web 当前构建版本。
-const Version = "2.0.0"
+const Version = "2.4.4"
 
 func main() {
 	var (

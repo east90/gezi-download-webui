@@ -1,15 +1,15 @@
-# GeZi-Web v2.0.0（鸽子下载器 · 跨平台四网盘 Go + WebUI 版）
+# GeZi-Web v2.4.4（鸽子下载器 · 跨平台四网盘 Go + WebUI 版）
 
-基于 **Go 1.27 标准库（零第三方依赖、零 `cgo`、零 `node_modules`、零外部 CDN）** 与原生内嵌 WebUI 构建的跨平台多网盘高并发下载器，移植并重构自上游开源项目 [GeZi-downloader](https://github.com/huaotem-bot/GeZi-downloader)（`Copyright (C) 2026 Yi Yuan`，GNU AGPL-3.0），支持 **macOS 原生桌面** 与 **Linux / 群晖 NAS 极简 `FROM scratch` Docker** 双形态部署。
+基于 **Go 1.27 标准库（零第三方依赖、零 `cgo`、零 `node_modules`、零外部 CDN）** 与原生内嵌 WebUI 构建的跨平台多网盘高并发下载器，协议与功能基线完整对标上游开源项目 [GeZi-downloader](https://github.com/huaotem-bot/GeZi-downloader) **v2.4.4**（`Copyright (C) 2026 Yi Yuan`，GNU AGPL-3.0），支持 **macOS 原生桌面** 与 **Linux / 群晖 NAS 极简 `FROM scratch` Docker** 双形态部署。
 
-## 四网盘能力矩阵（v2.0.0 全量打通）
+## 四网盘能力矩阵（v2.4.4 全量打通）
 
-| 网盘 | 登录方式 | 分享下载策略 | 协议核心特性 | 默认并发预算 |
-| --- | --- | --- | --- | --- |
-| **夸克网盘** | App 扫码（内联 SVG）/ Cookie / Cookie-Editor JSON | 智能（≤10MB 免转存 / 大文件转存 `/GeZi` 自动清理） | 原生后量子 TLS (`X25519MLKEM768`)、`__puus` 单飞静默续期 | 256 路（可调至档位上限） |
-| **UC网盘** | Cookie / Cookie-Editor JSON（`__pus` + `__puus`） | 免转存三入口择优直下（无 10MB 限制）/ 转存兜底 | 双域名策略（`pc-api.uc.cn` + `drive.uc.cn` WebUA）、`x-csrf-token`、`POST v2/detail` | 256 路 |
-| **阿里云盘** | 官方网页扫码（`passport.aliyundrive.com`）/ Token / JSON | 免转存优先，遇 410 自动降级转存 `/GeZi` 并清理 | 纯 Go RFC 6979 `secp256k1` 设备会话签名、OAuth 单飞令牌轮换、资源库/备份盘切换、`alipan.com` Referer | 64 路 |
-| **迅雷云盘** | 手机号短信两步登录 / 账号密码 / `xlrec:` / DevTools JSON | 转存 `/GeZi`（`share/restore`）+ 10x 提速直链，终态清理 | 71 位 `device_sign` + 10 轮 `captcha_sign`、App/Web 双通道 `refresh_token` 续期、零 `Sec-Ch-Ua` | 16 路（防单 IP 503） |
+| 网盘       | 登录方式                                             | 分享下载策略                                     | 协议核心特性                                                                                | 默认并发预算          |
+| -------- | ------------------------------------------------ | ------------------------------------------ | ------------------------------------------------------------------------------------- | --------------- |
+| **夸克网盘** | App 扫码（内联 SVG）/ Cookie / Cookie-Editor JSON      | 智能（≤10MB 免转存 / 大文件转存 `/GeZi` 自动清理）         | 原生后量子 TLS (`X25519MLKEM768`)、`__puus` 单飞静默续期                                          | 256 路（可调至档位上限）  |
+| **UC网盘** | Cookie / Cookie-Editor JSON（`__pus` + `__puus`）  | 免转存三入口择优直下（无 10MB 限制）/ 转存兜底                | 双域名策略（`pc-api.uc.cn` + `drive.uc.cn` WebUA）、`x-csrf-token`、`POST v2/detail`           | 256 路           |
+| **阿里云盘** | 官方网页扫码（`passport.aliyundrive.com`）/ Token / JSON | 免转存优先，遇 410 自动降级转存 `/GeZi` 并清理             | 纯 Go RFC 6979 `secp256k1` 设备会话签名、OAuth 单飞令牌轮换、资源库/备份盘切换、`alipan.com` Referer          | 64 路            |
+| **迅雷云盘** | 手机号短信两步登录 / 账号密码 / `xlrec:` / DevTools JSON      | 转存 `/GeZi`（`share/restore`）+ 10x 提速直链，终态清理 | 71 位 `device_sign` + 10 轮 `captcha_sign`、App/Web 双通道 `refresh_token` 续期、零 `Sec-Ch-Ua` | 16 路（防单 IP 503） |
 
 ## 核心架构特性
 
@@ -64,12 +64,13 @@
 - `--data-dir` / `GEZI_DATA_DIR`：数据目录（默认 `./runtime`，容器内默认 `/config`）
 - `GEZI_DOWNLOAD_DIR`：首次启动时的默认下载目录（容器内默认 `/downloads`）
 - `--open`：启动后自动在系统默认浏览器打开 WebUI
-- `--version`：打印版本号（`gezi-web 2.0.0`）
+- `--version`：打印版本号（`gezi-web 2.4.4`）
 
 ## 开源协议与致谢
 
+- 本项目仓库：**[https://github.com/east90/gezi-download-webui](https://github.com/east90/gezi-download-webui)**
 - 本项目遵循 **GNU Affero General Public License v3.0 (AGPL-3.0)** 许可协议发布，详见 [LICENSE](LICENSE)。
-- 本项目移植并重构自开源项目 **[GeZi-downloader](https://github.com/huaotem-bot/GeZi-downloader)**（`Copyright (C) 2026 Yi Yuan`），完整版权归属、变更记录与第三方依赖声明详见 [NOTICE.md](NOTICE.md)。
+- 本项目协议与功能基线完整对标并移植重构自上游开源项目 **[GeZi-downloader](https://github.com/huaotem-bot/GeZi-downloader)**（`v2.4.4`，`Copyright (C) 2026 Yi Yuan`），完整版权归属、变更记录与第三方依赖声明详见 [NOTICE.md](NOTICE.md)。
 
 ## 免责声明
 

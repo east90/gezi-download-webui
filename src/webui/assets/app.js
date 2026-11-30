@@ -227,7 +227,7 @@
       state.pans = data.pans || [];
       $('app-version').textContent = state.version ? `v${state.version}` : 'GeZi-Web';
       const aboutVer = $('about-version');
-      if (aboutVer) aboutVer.textContent = state.version ? `v${state.version}` : 'v2.0.0';
+      if (aboutVer) aboutVer.textContent = state.version ? `v${state.version}` : 'v2.4.4';
 
       applyPlatformCapabilities();
       applySettingsToUI(state.settings);
