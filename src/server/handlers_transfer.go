@@ -1077,11 +1077,105 @@ func (s *HTTPServer) handleSystemReveal(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if err := platform.RevealInFinder(body.Path); err != nil {
+	safePath, allowed := s.isAllowedRevealPath(body.Path)
+	if !allowed {
+		writeError(w, http.StatusForbidden, "仅允许在访达中定位下载目录或已记录的下载文件")
+		return
+	}
+	if err := platform.RevealInFinder(safePath); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// isAllowedRevealPath 严格校验待定位路径是否落在受控范围内：
+//  1. 当前配置的下载目录 OutDir 本身或其子路径（含符号链接防越界与兄弟目录前缀防御）；
+//  2. 当前调度器任务记录的保存路径 Dest；
+//  3. 下载历史中已记录的文件路径 Path。
+func (s *HTTPServer) isAllowedRevealPath(rawPath string) (string, bool) {
+	p := strings.TrimSpace(rawPath)
+	if p == "" || strings.ContainsRune(p, '\x00') {
+		return "", false
+	}
+	absTarget, err := filepath.Abs(filepath.Clean(p))
+	if err != nil {
+		return "", false
+	}
+	canonTarget := resolveCanonicalPath(absTarget)
+
+	// 1) 校验是否在当前下载目录 OutDir 内（词法路径与符号链接解析后的真实路径均须落在目录内）
+	if outDir := strings.TrimSpace(s.app.settings.Get().OutDir); outDir != "" {
+		if absOut, oerr := filepath.Abs(filepath.Clean(outDir)); oerr == nil {
+			canonOut := resolveCanonicalPath(absOut)
+			if isPathWithinDir(absTarget, absOut) && isPathWithinDir(canonTarget, canonOut) {
+				return absTarget, true
+			}
+		}
+	}
+
+	// 2) 命中当前下载任务队列的保存路径
+	for _, task := range s.app.scheduler.List() {
+		if task.Dest != "" && sameCanonicalPath(absTarget, canonTarget, task.Dest) {
+			return absTarget, true
+		}
+	}
+
+	// 3) 命中下载历史已记录路径
+	for _, rec := range s.app.history.GetHistory() {
+		if rec.Path != "" && sameCanonicalPath(absTarget, canonTarget, rec.Path) {
+			return absTarget, true
+		}
+	}
+
+	return "", false
+}
+
+func resolveCanonicalPath(absPath string) string {
+	cleaned := filepath.Clean(absPath)
+	if resolved, err := filepath.EvalSymlinks(cleaned); err == nil {
+		return filepath.Clean(resolved)
+	}
+	// 文件可能尚未落盘或已移动：向上追溯存在的祖先目录做符号链接归一
+	cur := cleaned
+	var tail []string
+	for {
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return cleaned
+		}
+		tail = append([]string{filepath.Base(cur)}, tail...)
+		cur = parent
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
+			parts := append([]string{resolved}, tail...)
+			return filepath.Clean(filepath.Join(parts...))
+		}
+	}
+}
+
+func isPathWithinDir(target, baseDir string) bool {
+	rel, err := filepath.Rel(filepath.Clean(baseDir), filepath.Clean(target))
+	if err != nil {
+		return false
+	}
+	if rel == "." {
+		return true
+	}
+	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return false
+	}
+	return true
+}
+
+func sameCanonicalPath(absTarget, canonTarget, allowed string) bool {
+	absAllowed, err := filepath.Abs(filepath.Clean(allowed))
+	if err != nil {
+		return false
+	}
+	if absTarget == absAllowed {
+		return true
+	}
+	return canonTarget == resolveCanonicalPath(absAllowed)
 }
 
 // ---------------- 收藏、历史、设置与脱敏日志 ----------------

@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  vet-test-build:
+    name: Vet, Race Tests & Cross-Build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: src/go.mod
+
+      - name: Go vet (src)
+        working-directory: src
+        run: go vet ./...
+
+      - name: Go vet (tests)
+        working-directory: tests
+        run: go vet ./...
+
+      - name: Run full test suite with race detector
+        working-directory: tests
+        run: go test -race -v ./...
+
+      - name: Verify pure-static darwin/arm64 cross-build
+        working-directory: src
+        env:
+          CGO_ENABLED: "0"
+          GOOS: darwin
+          GOARCH: arm64
+        run: go build -trimpath -ldflags="-s -w" -o /tmp/gezi-darwin-arm64 ./cmd/gezi
+
+      - name: Verify pure-static linux/amd64 cross-build
+        working-directory: src
+        env:
+          CGO_ENABLED: "0"
+          GOOS: linux
+          GOARCH: amd64
+        run: go build -trimpath -ldflags="-s -w" -o /tmp/gezi-linux-amd64 ./cmd/gezi

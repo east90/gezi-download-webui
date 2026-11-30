@@ -20,6 +20,7 @@ echo "Building ${PKG_NAME} (pure Go stdlib, CGO_ENABLED=0)..."
 )
 
 cp "${GEZI_ROOT}/LICENSE" "${OUT_DIR}/LICENSE"
+cp "${GEZI_ROOT}/NOTICE.md" "${OUT_DIR}/NOTICE.md"
 cp "${GEZI_ROOT}/README.md" "${OUT_DIR}/README.md"
 
 cat > "${OUT_DIR}/start.sh" <<'EOF'
@@ -32,7 +33,7 @@ chmod +x "${OUT_DIR}/start.sh"
 
 (
   cd "${OUT_DIR}"
-  shasum -a 256 gezi LICENSE README.md start.sh > SHA256SUMS.txt
+  shasum -a 256 gezi LICENSE NOTICE.md README.md start.sh > SHA256SUMS.txt
 )
 
 echo "Packaged: ${OUT_DIR}"

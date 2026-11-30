@@ -256,12 +256,34 @@ func (s *HTTPServer) handleQRStart(w http.ResponseWriter, r *http.Request) {
 // GET /api/v1/accounts/qr/poll?session_id=...
 func (s *HTTPServer) handleQRPoll(w http.ResponseWriter, r *http.Request) {
 	sid := strings.TrimSpace(r.URL.Query().Get("session_id"))
-	sess, ok := s.app.getQRSession(sid)
+	sess, ok := s.app.getQRSessionSnapshot(sid)
 	if !ok {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":      true,
 			"stage":   qr.StageExpired,
 			"message": "登录会话已过期，请刷新二维码",
+		})
+		return
+	}
+
+	// 若同一 session_id 已经完成兑换或正在兑换中，直接幂等返回或提示等待，杜绝并发双次换票落盘
+	if sess.Exchanged && sess.Result != nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":        true,
+			"kind":      sess.Result.Kind,
+			"stage":     qr.StageGotTicket,
+			"logged_in": true,
+			"account":   sess.Result.Account,
+			"space":     sess.Result.Space,
+		})
+		return
+	}
+	if sess.Exchanging {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":      true,
+			"kind":    sess.Kind,
+			"stage":   qr.StageScannedWaitConfirm,
+			"message": "正在完成登录，请稍候…",
 		})
 		return
 	}
@@ -287,6 +309,43 @@ func (s *HTTPServer) handleQRPoll(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+
+	// 原子抢占兑换权（防止扫码确认瞬间多次并发轮询同时调用 ExchangeTicket / Save）
+	claimed, inProgress, done := s.app.tryBeginQRExchange(sess.ID)
+	if done != nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":        true,
+			"kind":      done.Kind,
+			"stage":     qr.StageGotTicket,
+			"logged_in": true,
+			"account":   done.Account,
+			"space":     done.Space,
+		})
+		return
+	}
+	if inProgress {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":      true,
+			"kind":    provider.PanQuark,
+			"stage":   qr.StageScannedWaitConfirm,
+			"message": "正在完成登录，请稍候…",
+		})
+		return
+	}
+	if !claimed {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":      true,
+			"stage":   qr.StageExpired,
+			"message": "登录会话已过期，请刷新二维码",
+		})
+		return
+	}
+	exchangedOK := false
+	defer func() {
+		if !exchangedOK {
+			s.app.abortQRExchange(sess.ID)
+		}
+	}()
 
 	// 扫码确认成功：自动用 service_ticket 换取完整 Cookie、保存账号并设为主账号
 	outcome := svc.ExchangeTicket(r.Context(), pollRes.Ticket)
@@ -334,6 +393,13 @@ func (s *HTTPServer) handleQRPoll(w http.ResponseWriter, r *http.Request) {
 	_ = s.app.accounts.SetPrimary(provider.PanQuark, saved.Key)
 	s.app.invalidatePanClients(provider.PanQuark)
 	sp := s.tryFetchSpace(r.Context(), provider.PanQuark)
+	accView := toAccountView(*saved)
+	s.app.finishQRExchange(sess.ID, qrExchangeResult{
+		Kind:    provider.PanQuark,
+		Account: accView,
+		Space:   sp,
+	})
+	exchangedOK = true
 	s.app.logs.Info(fmt.Sprintf("夸克扫码登录成功：%s (key=%s)", saved.Nick, saved.Key))
 
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -341,12 +407,12 @@ func (s *HTTPServer) handleQRPoll(w http.ResponseWriter, r *http.Request) {
 		"kind":      provider.PanQuark,
 		"stage":     qr.StageGotTicket,
 		"logged_in": true,
-		"account":   toAccountView(*saved),
+		"account":   accView,
 		"space":     sp,
 	})
 }
 
-func (s *HTTPServer) handleAliyunQRPoll(w http.ResponseWriter, r *http.Request, sess *qrSession) {
+func (s *HTTPServer) handleAliyunQRPoll(w http.ResponseWriter, r *http.Request, sess qrSession) {
 	svc := s.app.newAliyunQRLoginService()
 	pollRes, err := svc.Poll(r.Context(), sess.AliT, sess.AliCK)
 	if err != nil {
@@ -363,6 +429,43 @@ func (s *HTTPServer) handleAliyunQRPoll(w http.ResponseWriter, r *http.Request, 
 		})
 		return
 	}
+
+	// 原子抢占兑换权（防止阿里云盘扫码确认瞬间并发双次 SaveCredential）
+	claimed, inProgress, done := s.app.tryBeginQRExchange(sess.ID)
+	if done != nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":        true,
+			"kind":      done.Kind,
+			"stage":     qr.StageGotTicket,
+			"logged_in": true,
+			"account":   done.Account,
+			"space":     done.Space,
+		})
+		return
+	}
+	if inProgress {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":      true,
+			"kind":    provider.PanAliyun,
+			"stage":   aliyun.QRStageScanned,
+			"message": "正在完成登录，请稍候…",
+		})
+		return
+	}
+	if !claimed {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":      true,
+			"stage":   qr.StageExpired,
+			"message": "登录会话已过期，请刷新二维码",
+		})
+		return
+	}
+	exchangedOK := false
+	defer func() {
+		if !exchangedOK {
+			s.app.abortQRExchange(sess.ID)
+		}
+	}()
 
 	initCred := provider.Credential{
 		AliyunRefreshToken: pollRes.RefreshToken,
@@ -416,6 +519,13 @@ func (s *HTTPServer) handleAliyunQRPoll(w http.ResponseWriter, r *http.Request, 
 	_ = s.app.accounts.SetPrimary(provider.PanAliyun, saved.Key)
 	s.app.invalidatePanClients(provider.PanAliyun)
 	sp := s.tryFetchSpace(r.Context(), provider.PanAliyun)
+	accView := toAccountView(*saved)
+	s.app.finishQRExchange(sess.ID, qrExchangeResult{
+		Kind:    provider.PanAliyun,
+		Account: accView,
+		Space:   sp,
+	})
+	exchangedOK = true
 	s.app.logs.Info(fmt.Sprintf("阿里云盘扫码登录成功：%s (key=%s)", saved.Nick, saved.Key))
 
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -423,7 +533,7 @@ func (s *HTTPServer) handleAliyunQRPoll(w http.ResponseWriter, r *http.Request, 
 		"kind":      provider.PanAliyun,
 		"stage":     qr.StageGotTicket,
 		"logged_in": true,
-		"account":   toAccountView(*saved),
+		"account":   accView,
 		"space":     sp,
 	})
 }
@@ -758,13 +868,23 @@ func (s *HTTPServer) handleXunleiSMSVerify(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	sess, ok := s.app.getSMSSession(strings.TrimSpace(body.SessionID))
-	if !ok {
+	sid := strings.TrimSpace(body.SessionID)
+	smsSess, status := s.app.tryBeginSMSVerify(sid)
+	switch status {
+	case "not_found":
 		writeError(w, http.StatusBadRequest, "短信验证会话已过期，请重新发送验证码")
 		return
+	case "busy":
+		writeError(w, http.StatusConflict, "短信验证码正在校验中，请勿重复提交")
+		return
 	}
-	svc := s.app.newXunleiLoginService(sess.Session.DeviceID)
-	res, err := svc.VerifySMS(r.Context(), sess.Session, body.Code)
+	verifiedOK := false
+	defer func() {
+		s.app.endSMSVerify(sid, verifiedOK)
+	}()
+
+	svc := s.app.newXunleiLoginService(smsSess.DeviceID)
+	res, err := svc.VerifySMS(r.Context(), smsSess, body.Code)
 	if err != nil {
 		var verErr *xunlei.VerificationRequiredError
 		if errors.As(err, &verErr) {
@@ -778,7 +898,7 @@ func (s *HTTPServer) handleXunleiSMSVerify(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusUnauthorized, err.Error())
 		return
 	}
-	s.app.deleteSMSSession(sess.ID)
+	verifiedOK = true
 	s.finalizeXunleiLogin(w, r, res, body.Remark, "短信验证")
 }
 

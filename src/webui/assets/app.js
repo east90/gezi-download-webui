@@ -120,6 +120,12 @@
     { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]
   ));
 
+  function safeHttpUrl(u) {
+    const s = String(u ?? '').trim();
+    if (!s) return '';
+    return /^https?:\/\//i.test(s) ? s : '';
+  }
+
   function panName(kind) {
     return PAN_META[kind]?.name || kind || '网盘';
   }
@@ -220,6 +226,8 @@
       state.settings = data.settings;
       state.pans = data.pans || [];
       $('app-version').textContent = state.version ? `v${state.version}` : 'GeZi-Web';
+      const aboutVer = $('about-version');
+      if (aboutVer) aboutVer.textContent = state.version ? `v${state.version}` : 'v2.0.0';
 
       applyPlatformCapabilities();
       applySettingsToUI(state.settings);
@@ -358,8 +366,9 @@
       const sum = state.accountsByPan[k];
       const p = sum.primary;
       const disp = p.remark || p.nick || p.key;
+      const safeAv = safeHttpUrl(p.avatar_url);
       nameEl.textContent = disp;
-      if (p.avatar_url) av.innerHTML = `<img src="${esc(p.avatar_url)}" alt="">`;
+      if (safeAv) av.innerHTML = `<img src="${esc(safeAv)}" alt="">`;
       else av.textContent = (disp || PAN_META[k].short).slice(0, 1).toUpperCase();
       subEl.textContent = sum.space?.total > 0
         ? `${panName(k)} · ${fmtBytes(sum.space.used)} / ${fmtBytes(sum.space.total)}`
@@ -367,7 +376,8 @@
     } else {
       const firstPan = onlinePans[0];
       const p = state.accountsByPan[firstPan].primary;
-      if (p.avatar_url) av.innerHTML = `<img src="${esc(p.avatar_url)}" alt="">`;
+      const safeAv = safeHttpUrl(p.avatar_url);
+      if (safeAv) av.innerHTML = `<img src="${esc(safeAv)}" alt="">`;
       else av.textContent = String(onlinePans.length);
       nameEl.textContent = `已登录 ${onlinePans.length} / 4 家网盘`;
       subEl.textContent = onlinePans.map((k) => panName(k).replace('网盘', '').replace('云盘', '')).join(' · ');
@@ -453,8 +463,9 @@
     } else {
       box.innerHTML = sum.accounts.map((a) => {
         const title = a.remark || a.nick || a.key;
-        const avatar = a.avatar_url
-          ? `<img src="${esc(a.avatar_url)}" alt="">`
+        const safeAv = safeHttpUrl(a.avatar_url);
+        const avatar = safeAv
+          ? `<img src="${esc(safeAv)}" alt="">`
           : esc((title || meta.short).slice(0, 1).toUpperCase());
         return `
           <div class="account-card ${a.is_primary ? 'primary' : ''}">

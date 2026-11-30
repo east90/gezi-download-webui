@@ -23,6 +23,7 @@ import (
 	"gezi/provider"
 	"gezi/provider/qr"
 	"gezi/provider/quark"
+	"gezi/provider/xunlei"
 	"gezi/server"
 )
 
@@ -640,5 +641,355 @@ func TestServerEndToEndQRShareDownloadSSEExportAndCleanup(t *testing.T) {
 	}
 	if rec := doAPIReq(t, h, http.MethodDelete, "/api/v1/logs", nil, true); rec.Code != http.StatusOK {
 		t.Fatalf("logs clear failed: %d", rec.Code)
+	}
+}
+
+func TestServerLoopbackDNSRebindingGuard(t *testing.T) {
+	// 1) IsLoopbackListenAddr 覆盖回环与非回环（NAS / 反代）监听地址
+	cases := []struct {
+		addr string
+		want bool
+	}{
+		{"127.0.0.1:8976", true},
+		{"localhost:8976", true},
+		{"LOCALHOST:8976", true},
+		{"[::1]:8976", true},
+		{"127.0.0.2:8080", true},
+		{"127.0.0.1", true},
+		{"::1", true},
+		{"0.0.0.0:8976", false},
+		{":8976", false},
+		{"[::]:8976", false},
+		{"192.168.1.100:8976", false},
+		{"nas.local:8976", false},
+		{"", false},
+	}
+	for _, tc := range cases {
+		if got := server.IsLoopbackListenAddr(tc.addr); got != tc.want {
+			t.Errorf("IsLoopbackListenAddr(%q) = %v, want %v", tc.addr, got, tc.want)
+		}
+	}
+
+	app, err := server.NewAppService(server.AppConfig{
+		Version:           "2.0.0-test",
+		DataDir:           t.TempDir(),
+		DisableSleepGuard: true,
+		DisableKeepAlive:  true,
+		DisableMoov:       true,
+	})
+	if err != nil {
+		t.Fatalf("NewAppService: %v", err)
+	}
+	defer app.Shutdown(context.Background())
+
+	srv := server.NewHTTPServer(app)
+	srv.SetLoopbackOnly(true)
+	h := srv.Handler()
+
+	// 2) DNS Rebinding 攻击模拟：恶意域名 Host（即便 Origin 匹配且携带 X-GeZi-Client）必须全部返回 403
+	for _, host := range []string{"evil.com:8976", "evil.com", "localhost.evil.com:8976", "192.168.1.50:8976"} {
+		for _, tc := range []struct {
+			method string
+			path   string
+		}{
+			{http.MethodGet, "/"},
+			{http.MethodGet, "/api/v1/bootstrap"},
+			{http.MethodGet, "/api/v1/events"},
+			{http.MethodPost, "/api/v1/tasks/pause-all"},
+		} {
+			req := httptest.NewRequest(tc.method, "http://"+host+tc.path, nil)
+			req.Host = host
+			req.Header.Set("Origin", "http://"+host)
+			req.Header.Set("X-GeZi-Client", "webui")
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if rec.Code != http.StatusForbidden {
+				t.Fatalf("loopback guard must reject %s %s with Host=%q, got %d", tc.method, tc.path, host, rec.Code)
+			}
+		}
+	}
+
+	// 3) 合法回环 Host（127.0.0.1 / localhost / [::1]）放行
+	for _, host := range []string{"127.0.0.1:8976", "localhost:8976", "[::1]:8976", "localhost"} {
+		req := httptest.NewRequest(http.MethodGet, "http://"+host+"/api/v1/bootstrap", nil)
+		req.Host = host
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("loopback guard should allow Host=%q, got %d: %s", host, rec.Code, rec.Body.String())
+		}
+	}
+
+	// 4) 关闭回环模式（如群晖 NAS 0.0.0.0:8976）后允许局域网 Host 访问
+	srv.SetLoopbackOnly(false)
+	lanReq := httptest.NewRequest(http.MethodGet, "http://nas.home.lan:8976/api/v1/bootstrap", nil)
+	lanReq.Host = "nas.home.lan:8976"
+	lanRec := httptest.NewRecorder()
+	h.ServeHTTP(lanRec, lanReq)
+	if lanRec.Code != http.StatusOK {
+		t.Fatalf("non-loopback mode should allow LAN Host, got %d", lanRec.Code)
+	}
+}
+
+func TestServerSystemRevealPathConfinement(t *testing.T) {
+	dataDir := t.TempDir()
+	app, err := server.NewAppService(server.AppConfig{
+		Version:           "2.0.0-test",
+		DataDir:           dataDir,
+		DisableSleepGuard: true,
+		DisableKeepAlive:  true,
+		DisableMoov:       true,
+	})
+	if err != nil {
+		t.Fatalf("NewAppService: %v", err)
+	}
+	defer app.Shutdown(context.Background())
+
+	srv := server.NewHTTPServer(app)
+	h := srv.Handler()
+
+	outDir := app.Settings().Get().OutDir
+
+	// 1) 绝对敏感系统路径（/etc/passwd）必须被 403 拒绝
+	for _, bad := range []string{
+		"/etc/passwd",
+		"/etc",
+		filepath.Join(outDir, "..", "secret.key"),
+		outDir + "-evil/leak.txt",
+		"",
+	} {
+		rec := doAPIReq(t, h, http.MethodPost, "/api/v1/system/reveal", map[string]any{"path": bad}, true)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("system/reveal must reject %q with 403, got %d: %s", bad, rec.Code, rec.Body.String())
+		}
+	}
+
+	// 2) 下载目录内的符号链接指向外部文件（/etc/passwd）也必须被 403 拒绝
+	symEscape := filepath.Join(outDir, "escape-link")
+	if err := os.Symlink("/etc/passwd", symEscape); err == nil {
+		rec := doAPIReq(t, h, http.MethodPost, "/api/v1/system/reveal", map[string]any{"path": symEscape}, true)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("system/reveal must reject symlink escape %q with 403, got %d: %s", symEscape, rec.Code, rec.Body.String())
+		}
+	}
+
+	// 3) 下载目录内的合规子路径（使用不存在的文件名以避免测试弹窗，断言穿过权限检查到达 platform 返回 400 而非 403）
+	inOutDir := filepath.Join(outDir, "nonexistent-probe-file.bin")
+	rec := doAPIReq(t, h, http.MethodPost, "/api/v1/system/reveal", map[string]any{"path": inOutDir}, true)
+	if rec.Code == http.StatusForbidden {
+		t.Fatalf("valid path inside OutDir %q should not be rejected with 403: %s", inOutDir, rec.Body.String())
+	}
+}
+
+func TestServerQRAndSMSConcurrencyReentryAndSessionCap(t *testing.T) {
+	var (
+		qrTokenSeq      atomic.Int32
+		qrExchangeCalls atomic.Int32
+		smsVerifyCalls  atomic.Int32
+	)
+	xlJWT := makeFakeJWT(map[string]any{"aud": xunlei.AppClientID, "sub": "xl_conc_uid"})
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/cas/ajax/getTokenForQrcodeLogin", func(w http.ResponseWriter, r *http.Request) {
+		n := qrTokenSeq.Add(1)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"status": qr.StatusOK,
+			"data":   map[string]any{"members": map[string]any{"token": fmt.Sprintf("QR_TOK_%d", n)}},
+		})
+	})
+	mux.HandleFunc("/cas/ajax/getServiceTicketByQrcodeToken", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("token") != "QR_TOK_1" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"status": qr.StatusWaitingScan, "message": "waiting"})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"status": qr.StatusOK,
+			"data":   map[string]any{"members": map[string]any{"service_ticket": "ST_CONC_OK"}},
+		})
+	})
+	mux.HandleFunc("/account/info", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("st") == "ST_CONC_OK" {
+			qrExchangeCalls.Add(1)
+			time.Sleep(40 * time.Millisecond)
+			http.SetCookie(w, &http.Cookie{Name: "__pus", Value: "CONC_PUS_1", Path: "/"})
+			http.Redirect(w, r, "/account/info-done", http.StatusFound)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"success": true,
+			"data":    map[string]any{"nickname": "并发扫码测试号", "id": "uid_conc_qr"},
+		})
+	})
+	mux.HandleFunc("/account/info-done", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"success": true,
+			"data":    map[string]any{"nickname": "并发扫码测试号", "id": "uid_conc_qr"},
+		})
+	})
+	mux.HandleFunc("/enrich", func(w http.ResponseWriter, r *http.Request) {
+		http.SetCookie(w, &http.Cookie{Name: "__puus", Value: "CONC_PUUS_1", Path: "/"})
+		w.WriteHeader(http.StatusOK)
+	})
+	mux.HandleFunc("/1/clouddrive/member", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"status": 200, "code": 0, "data": map[string]any{"total_capacity": 1000, "use_capacity": 100}})
+	})
+
+	// 迅雷短信并发重入模拟
+	mux.HandleFunc(xunlei.SendSMSPath, func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"errorCode": "0", "creditkey": "ck_conc", "token": "tk_conc"})
+	})
+	mux.HandleFunc(xunlei.SMSLoginPath, func(w http.ResponseWriter, r *http.Request) {
+		smsVerifyCalls.Add(1)
+		time.Sleep(50 * time.Millisecond)
+		_ = json.NewEncoder(w).Encode(map[string]any{"errorCode": "0", "sessionID": "xl_conc_sess", "userID": "xl_conc_uid", "nickName": "迅雷并发号"})
+	})
+	mux.HandleFunc(xunlei.CaptchaInitPath, func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"captcha_token": "cap_conc"})
+	})
+	mux.HandleFunc(xunlei.SigninTokenPath, func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"access_token": xlJWT, "refresh_token": "rt_conc"})
+	})
+	mux.HandleFunc(xunlei.AboutPath, func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"user": map[string]any{"name": "迅雷并发号", "id": "xl_conc_uid"}})
+	})
+
+	mockSrv, _, tr := newMemTLSServer(mux)
+	defer func() {
+		tr.CloseIdleConnections()
+		mockSrv.Close()
+	}()
+
+	app, err := server.NewAppService(server.AppConfig{
+		Version:   "2.0.0-test",
+		DataDir:   t.TempDir(),
+		Transport: tr,
+		QRConfig: qr.LoginConfig{
+			UOPBaseURL: mockSrv.URL,
+			Bridge: qr.NewAccountBridge(qr.BridgeConfig{
+				Transport:  tr,
+				PanBaseURL: mockSrv.URL,
+				EnrichURLs: []string{mockSrv.URL + "/enrich"},
+			}),
+		},
+		QuarkOpts: quark.ClientOptions{
+			APIBase:     mockSrv.URL,
+			AccountURL:  mockSrv.URL + "/account/info",
+			MinInterval: time.Millisecond,
+		},
+		XunleiOpts:        xunlei.ClientOptions{APIBase: mockSrv.URL, AuthBase: mockSrv.URL},
+		XunleiLoginConfig: xunlei.LoginConfig{AuthBase: mockSrv.URL},
+		DisableSleepGuard: true,
+		DisableKeepAlive:  true,
+		DisableMoov:       true,
+	})
+	if err != nil {
+		t.Fatalf("NewAppService: %v", err)
+	}
+	defer app.Shutdown(context.Background())
+
+	srv := server.NewHTTPServer(app)
+	h := srv.Handler()
+
+	// 1) QR 并发重入：8 个并发轮询只允许触发 1 次 ExchangeTicket
+	startRec := doAPIReq(t, h, http.MethodPost, "/api/v1/accounts/qr/start", map[string]any{"kind": "quark"}, true)
+	if startRec.Code != http.StatusOK {
+		t.Fatalf("qr start failed: %d", startRec.Code)
+	}
+	var startObj map[string]any
+	_ = json.Unmarshal(startRec.Body.Bytes(), &startObj)
+	qrSID := fmt.Sprint(startObj["session_id"])
+
+	var wg sync.WaitGroup
+	var okLoggedIn atomic.Int32
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			rec := doAPIReq(t, h, http.MethodGet, "/api/v1/accounts/qr/poll?session_id="+qrSID, nil, false)
+			if rec.Code != http.StatusOK {
+				t.Errorf("concurrent qr poll unexpected status %d: %s", rec.Code, rec.Body.String())
+				return
+			}
+			if strings.Contains(rec.Body.String(), `"logged_in":true`) {
+				okLoggedIn.Add(1)
+			}
+		}()
+	}
+	wg.Wait()
+
+	if calls := qrExchangeCalls.Load(); calls != 1 {
+		t.Fatalf("QR ExchangeTicket called %d times under 8 concurrent polls, want strictly 1", calls)
+	}
+	if okLoggedIn.Load() < 1 {
+		t.Fatalf("expected at least 1 concurrent poll to observe logged_in:true")
+	}
+
+	// 兑换完成后再次轮询应幂等返回 logged_in:true，且不再次触发 ExchangeTicket
+	againRec := doAPIReq(t, h, http.MethodGet, "/api/v1/accounts/qr/poll?session_id="+qrSID, nil, false)
+	if againRec.Code != http.StatusOK || !strings.Contains(againRec.Body.String(), `"logged_in":true`) {
+		t.Fatalf("idempotent re-poll after exchange unexpected: %d %s", againRec.Code, againRec.Body.String())
+	}
+	if calls := qrExchangeCalls.Load(); calls != 1 {
+		t.Fatalf("idempotent re-poll must not call ExchangeTicket again, calls=%d", calls)
+	}
+
+	// 2) 迅雷短信验证码并发重入：仅 1 次成功，另 1 次应被 409 Conflict 挡下
+	smsSendRec := doAPIReq(t, h, http.MethodPost, "/api/v1/accounts/xunlei/sms/send", map[string]any{"mobile": "13800138000"}, true)
+	if smsSendRec.Code != http.StatusOK {
+		t.Fatalf("sms send failed: %d", smsSendRec.Code)
+	}
+	var smsObj map[string]any
+	_ = json.Unmarshal(smsSendRec.Body.Bytes(), &smsObj)
+	smsSID := fmt.Sprint(smsObj["session_id"])
+
+	var smsWG sync.WaitGroup
+	codes := make([]int, 2)
+	for i := 0; i < 2; i++ {
+		i := i
+		smsWG.Add(1)
+		go func() {
+			defer smsWG.Done()
+			rec := doAPIReq(t, h, http.MethodPost, "/api/v1/accounts/xunlei/sms/verify", map[string]any{
+				"session_id": smsSID,
+				"code":       "123456",
+			}, true)
+			codes[i] = rec.Code
+		}()
+	}
+	smsWG.Wait()
+
+	if calls := smsVerifyCalls.Load(); calls != 1 {
+		t.Fatalf("SMSLoginPath called %d times under concurrent verify, want strictly 1", calls)
+	}
+	got200 := (codes[0] == http.StatusOK && codes[1] == http.StatusConflict) ||
+		(codes[1] == http.StatusOK && codes[0] == http.StatusConflict) ||
+		(codes[0] == http.StatusOK && codes[1] == http.StatusBadRequest) ||
+		(codes[1] == http.StatusOK && codes[0] == http.StatusBadRequest)
+	if !got200 {
+		t.Fatalf("expected one 200 and one 409/400 on concurrent SMS verify, got %v", codes)
+	}
+
+	// 3) 会话容量上限淘汰校验（>64 个会话时最老会话应被淘汰，最新会话仍存活）
+	var firstSID, lastSID string
+	for i := 0; i < 70; i++ {
+		r := doAPIReq(t, h, http.MethodPost, "/api/v1/accounts/qr/start", map[string]any{"kind": "quark"}, true)
+		if r.Code != http.StatusOK {
+			t.Fatalf("qr start #%d failed: %d", i, r.Code)
+		}
+		var o map[string]any
+		_ = json.Unmarshal(r.Body.Bytes(), &o)
+		sid := fmt.Sprint(o["session_id"])
+		if i == 0 {
+			firstSID = sid
+		}
+		lastSID = sid
+	}
+	oldPoll := doAPIReq(t, h, http.MethodGet, "/api/v1/accounts/qr/poll?session_id="+firstSID, nil, false)
+	if !strings.Contains(oldPoll.Body.String(), string(qr.StageExpired)) {
+		t.Fatalf("oldest QR session %s should have been evicted beyond cap 64, got %s", firstSID, oldPoll.Body.String())
+	}
+	newPoll := doAPIReq(t, h, http.MethodGet, "/api/v1/accounts/qr/poll?session_id="+lastSID, nil, false)
+	if strings.Contains(newPoll.Body.String(), string(qr.StageExpired)) {
+		t.Fatalf("newest QR session %s should still be alive, got %s", lastSID, newPoll.Body.String())
 	}
 }

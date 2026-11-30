@@ -39,6 +39,7 @@ const (
 	TransferFreeMaxBytes int64 = 10 * 1024 * 1024
 	qrSessionTTL               = 5 * time.Minute
 	smsSessionTTL              = 10 * time.Minute
+	maxAuthSessions            = 64
 )
 
 // AppConfig 配置 AppService 的运行目录、版本及可选测试注入项。
@@ -59,22 +60,31 @@ type AppConfig struct {
 	MinStealBytes     int64
 }
 
+type qrExchangeResult struct {
+	Kind    provider.PanKind
+	Account accountView
+	Space   provider.SpaceInfo
+}
+
 type qrSession struct {
-	ID        string
-	Kind      provider.PanKind
-	Token     string // 夸克扫码 token
-	AliT      string // 阿里扫码 t
-	AliCK     string // 阿里扫码 ck
-	QRURL     string
-	QRSVG     string
-	CreatedAt time.Time
-	Exchanged bool
+	ID         string
+	Kind       provider.PanKind
+	Token      string // 夸克扫码 token
+	AliT       string // 阿里扫码 t
+	AliCK      string // 阿里扫码 ck
+	QRURL      string
+	QRSVG      string
+	CreatedAt  time.Time
+	Exchanging bool
+	Exchanged  bool
+	Result     *qrExchangeResult
 }
 
 type xunleiSMSSession struct {
 	ID        string
 	Session   *xunlei.SMSSession
 	CreatedAt time.Time
+	Verifying bool
 }
 
 // sseEvent 为广播给所有 SSE 连接的结构化事件。
@@ -959,7 +969,7 @@ func (a *AppService) bridgeTaskEvents(ch <-chan engine.TaskEvent) {
 	}
 }
 
-// ---------------- QR 与迅雷短信会话管理 ----------------
+// ---------------- QR 与迅雷短信会话管理（带容量上限与并发重入防护） ----------------
 
 func (a *AppService) saveQRSession(sess *qrSession) {
 	a.qrMu.Lock()
@@ -970,21 +980,83 @@ func (a *AppService) saveQRSession(sess *qrSession) {
 			delete(a.qrSessions, id)
 		}
 	}
+	for len(a.qrSessions) >= maxAuthSessions {
+		var (
+			oldestID string
+			oldestAt time.Time
+		)
+		for id, s := range a.qrSessions {
+			if oldestID == "" || s.CreatedAt.Before(oldestAt) {
+				oldestID = id
+				oldestAt = s.CreatedAt
+			}
+		}
+		if oldestID == "" {
+			break
+		}
+		delete(a.qrSessions, oldestID)
+	}
 	a.qrSessions[sess.ID] = sess
 }
 
-func (a *AppService) getQRSession(id string) (*qrSession, bool) {
+// getQRSessionSnapshot 持锁读取扫码会话的不可变快照（避免跨 goroutine 竞态读写会话状态）。
+func (a *AppService) getQRSessionSnapshot(id string) (qrSession, bool) {
 	a.qrMu.Lock()
 	defer a.qrMu.Unlock()
 	s, ok := a.qrSessions[id]
 	if !ok {
-		return nil, false
+		return qrSession{}, false
 	}
 	if time.Since(s.CreatedAt) > qrSessionTTL {
 		delete(a.qrSessions, id)
-		return nil, false
+		return qrSession{}, false
 	}
-	return s, true
+	cp := *s
+	if s.Result != nil {
+		resCopy := *s.Result
+		cp.Result = &resCopy
+	}
+	return cp, true
+}
+
+// tryBeginQRExchange 原子抢占扫码兑换权，保证同一 session_id 即使并发轮询也仅执行一次换票与落盘。
+func (a *AppService) tryBeginQRExchange(id string) (claimed bool, inProgress bool, done *qrExchangeResult) {
+	a.qrMu.Lock()
+	defer a.qrMu.Unlock()
+	s, ok := a.qrSessions[id]
+	if !ok {
+		return false, false, nil
+	}
+	if s.Exchanged && s.Result != nil {
+		cp := *s.Result
+		return false, false, &cp
+	}
+	if s.Exchanging {
+		return false, true, nil
+	}
+	s.Exchanging = true
+	return true, false, nil
+}
+
+// finishQRExchange 标记会话已完成兑换并缓存结果供同会话后续抖动轮询幂等返回。
+func (a *AppService) finishQRExchange(id string, res qrExchangeResult) {
+	a.qrMu.Lock()
+	defer a.qrMu.Unlock()
+	if s, ok := a.qrSessions[id]; ok {
+		cp := res
+		s.Exchanging = false
+		s.Exchanged = true
+		s.Result = &cp
+	}
+}
+
+// abortQRExchange 在兑换遇上游临时错误时释放占位，允许后续轮询重试。
+func (a *AppService) abortQRExchange(id string) {
+	a.qrMu.Lock()
+	defer a.qrMu.Unlock()
+	if s, ok := a.qrSessions[id]; ok && !s.Exchanged {
+		s.Exchanging = false
+	}
 }
 
 func (a *AppService) saveSMSSession(sess *xunleiSMSSession) {
@@ -996,27 +1068,57 @@ func (a *AppService) saveSMSSession(sess *xunleiSMSSession) {
 			delete(a.smsSessions, id)
 		}
 	}
+	for len(a.smsSessions) >= maxAuthSessions {
+		var (
+			oldestID string
+			oldestAt time.Time
+		)
+		for id, s := range a.smsSessions {
+			if oldestID == "" || s.CreatedAt.Before(oldestAt) {
+				oldestID = id
+				oldestAt = s.CreatedAt
+			}
+		}
+		if oldestID == "" {
+			break
+		}
+		delete(a.smsSessions, oldestID)
+	}
 	a.smsSessions[sess.ID] = sess
 }
 
-func (a *AppService) getSMSSession(id string) (*xunleiSMSSession, bool) {
+// tryBeginSMSVerify 原子抢占短信验证码校验权，防止同一 session_id 并发重入。
+// 返回 status 为 "ok" / "not_found" / "busy"。
+func (a *AppService) tryBeginSMSVerify(id string) (*xunlei.SMSSession, string) {
 	a.smsMu.Lock()
 	defer a.smsMu.Unlock()
 	s, ok := a.smsSessions[id]
 	if !ok {
-		return nil, false
+		return nil, "not_found"
 	}
 	if time.Since(s.CreatedAt) > smsSessionTTL {
 		delete(a.smsSessions, id)
-		return nil, false
+		return nil, "not_found"
 	}
-	return s, true
+	if s.Verifying {
+		return nil, "busy"
+	}
+	s.Verifying = true
+	cp := *s.Session
+	return &cp, "ok"
 }
 
-func (a *AppService) deleteSMSSession(id string) {
+// endSMSVerify 结束一次短信校验：成功时彻底销毁会话，失败时释放占位允许重输验证码。
+func (a *AppService) endSMSVerify(id string, remove bool) {
 	a.smsMu.Lock()
-	delete(a.smsSessions, id)
-	a.smsMu.Unlock()
+	defer a.smsMu.Unlock()
+	if remove {
+		delete(a.smsSessions, id)
+		return
+	}
+	if s, ok := a.smsSessions[id]; ok {
+		s.Verifying = false
+	}
 }
 
 func randomSessionID(prefix string) string {

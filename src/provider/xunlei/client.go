@@ -19,9 +19,12 @@ import (
 	"time"
 
 	"gezi/core/pathutil"
+	"gezi/core/redact"
 	"gezi/core/tlstransport"
 	"gezi/provider"
 )
+
+const maxSharePassTokens = 256
 
 // ClientOptions 配置迅雷云盘客户端的凭据、端点与凭据变更回调。
 type ClientOptions struct {
@@ -1381,7 +1384,7 @@ func (c *Client) sendOnce(
 			return out, nil
 		}
 		return sendOutcome{}, &APIError{
-			Message:    "迅雷云盘接口返回无法解析：" + truncate(string(resp.Body), 200),
+			Message:    "迅雷云盘接口返回无法解析：" + truncate(redact.Redact(string(resp.Body)), 200),
 			HTTPStatus: resp.StatusCode,
 		}
 	}
@@ -1399,6 +1402,9 @@ func (c *Client) getSharePassCodeToken(shareID string) string {
 
 func (c *Client) setSharePassCodeToken(shareID, token string) {
 	c.stateMu.Lock()
+	if _, exists := c.sharePassTokens[shareID]; !exists && len(c.sharePassTokens) >= maxSharePassTokens {
+		clear(c.sharePassTokens)
+	}
 	c.sharePassTokens[shareID] = token
 	c.stateMu.Unlock()
 }
@@ -1499,9 +1505,9 @@ func urlPathOf(rawURL string) string {
 
 func safeOrTruncate(text string) string {
 	if r := safeReason([]byte(text), ""); r != "" {
-		return r
+		return redact.Redact(r)
 	}
-	return truncate(text, 200)
+	return truncate(redact.Redact(text), 200)
 }
 
 func sleepWithContext(ctx context.Context, d time.Duration) error {

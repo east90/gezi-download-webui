@@ -1,6 +1,6 @@
 # GeZi-Web v2.0.0（鸽子下载器 · 跨平台四网盘 Go + WebUI 版）
 
-基于 **Go 1.27 标准库（零第三方依赖、零 `cgo`、零 `node_modules`、零外部 CDN）** 与原生内嵌 WebUI 构建的跨平台多网盘高并发下载器，完整移植自 [GeZi-downloader](https://github.com/huaotem-bot/GeZi-downloader)（AGPL-3.0），支持 **macOS 本机桌面** 与 **linux/amd64 极简 `FROM scratch` Docker（群晖 NAS）** 双形态部署。
+基于 **Go 1.27 标准库（零第三方依赖、零 `cgo`、零 `node_modules`、零外部 CDN）** 与原生内嵌 WebUI 构建的跨平台多网盘高并发下载器，移植并重构自上游开源项目 [GeZi-downloader](https://github.com/huaotem-bot/GeZi-downloader)（`Copyright (C) 2026 Yi Yuan`，GNU AGPL-3.0），支持 **macOS 原生桌面** 与 **Linux / 群晖 NAS 极简 `FROM scratch` Docker** 双形态部署。
 
 ## 四网盘能力矩阵（v2.0.0 全量打通）
 
@@ -14,9 +14,10 @@
 ## 核心架构特性
 
 - **零依赖后量子安全传输与多网盘隔离**：
-  - 纯 Go 标准库直连，支持 `X25519MLKEM768` 后量子混合密钥交换，禁用 `InsecureSkipVerify`；
+  - 纯 Go 标准库直连，支持 `X25519MLKEM768` 后量子混合密钥交换，严格校验 TLS 证书（禁用 `InsecureSkipVerify`）；
+  - 本机回环监听自动启用 **Host 白名单（DNS Rebinding 防护）** + 同源 CSRF 双校验 + 定位路径防越权收敛；
   - 四家网盘账号按 `<dataDir>/accounts/<panKind>/` 物理目录严格隔离，所有 Cookie、OAuth Token、设备私钥统一经 **AES-256-GCM + `0600`** 加密落盘，切换或删除某家账号互不影响其他三家；
-  - 统一日志自动脱敏（Cookie、`__puus`、`access_token`、`refresh_token`、`captcha_token`、`pass_code_token`、`client_secret`、JWT 等永不明文写入日志）。
+  - 统一日志与错误响应自动脱敏（Cookie、`__puus`、`access_token`、`refresh_token`、`captcha_token`、`pass_code_token`、`client_secret`、JWT 等永不明文落盘）。
 - **高并发分片下载引擎**：
   - POSIX `pwrite` 无锁并发共写 + 首秒预分配全尺寸 + MP4 非 faststart 尾部 `moov` 优先预取；
   - 头部 1MB 变长分片 + 空闲连接动态对半工作窃取 + 64 段连接车道条实时可视化；
@@ -29,13 +30,13 @@
 
 ## 目录结构
 
-- `src/`：纯生产源码（`module gezi`，严禁包含测试、产物或运行时数据）
+- `src/`：纯生产源码（`module gezi`，不含任何测试、产物或运行时数据）
 - `tests/`：独立测试模块（`module gezi-tests`，通过 `replace gezi => ../src` 引用源码）
-- `deploy/docker/`：参考 `Dockerfile` 与 `docker-compose.yml`
+- `deploy/docker/`：参考 `Dockerfile`、`docker-compose.yml` 与 [群晖 NAS / Docker 部署指南](deploy/docker/README.md)
 - `scripts/`：隔离工具链的构建、测试、运行与打包脚本
 - `dist/`：编译、macOS 发布包与群晖 Docker 离线镜像输出目录（gitignored）
 - `runtime/`：运行时配置、密钥、账号、断点快照、日志与默认下载目录（gitignored）
-- `.toolchain/`：本地隔离 Go 缓存（gitignored，绝不污染宿主机全局环境）
+- `.toolchain/`：本地隔离 Go 缓存（gitignored，不污染宿主机全局环境）
 
 ## 快速上手
 
@@ -56,13 +57,20 @@
 ./scripts/package-docker.sh
 ```
 
+> 群晖 NAS / Container Manager / Docker Compose 完整部署步骤、宿主机挂载目录预创建指引与 UID/GID 权限说明，请参阅 **[deploy/docker/README.md](deploy/docker/README.md)**。
+
 常用启动参数与环境变量：
-- `--addr` / `GEZI_ADDR`：WebUI 监听地址（默认 `127.0.0.1:8976`，容器内默认 `0.0.0.0:8976`）
+- `--addr` / `GEZI_ADDR`：WebUI 监听地址（默认 `127.0.0.1:8976`，容器内默认 `0.0.0.0:8976`；绑定回环地址时自动开启 DNS Rebinding Host 白名单保护）
 - `--data-dir` / `GEZI_DATA_DIR`：数据目录（默认 `./runtime`，容器内默认 `/config`）
 - `GEZI_DOWNLOAD_DIR`：首次启动时的默认下载目录（容器内默认 `/downloads`）
 - `--open`：启动后自动在系统默认浏览器打开 WebUI
 - `--version`：打印版本号（`gezi-web 2.0.0`）
 
-## 许可证
+## 开源协议与致谢
 
-本项目遵循 **GNU Affero General Public License v3.0 (AGPL-3.0)**，详见 [LICENSE](LICENSE)。
+- 本项目遵循 **GNU Affero General Public License v3.0 (AGPL-3.0)** 许可协议发布，详见 [LICENSE](LICENSE)。
+- 本项目移植并重构自开源项目 **[GeZi-downloader](https://github.com/huaotem-bot/GeZi-downloader)**（`Copyright (C) 2026 Yi Yuan`），完整版权归属、变更记录与第三方依赖声明详见 [NOTICE.md](NOTICE.md)。
+
+## 免责声明
+
+本项目按“现状”提供，不附带任何明示或暗示的担保。本工具**仅供个人学习、技术研究与个人合法网盘数据备份使用**，使用者应严格遵守各网盘服务商的使用条款及所在地区法律法规，严禁将本项目用于商业用途或任何违法违规行为。

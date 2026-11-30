@@ -1,14 +1,30 @@
-# 编译产物
+# 编译产物与离线发布包
 /dist/
+*.tar
+*.tar.gz
+*.zip
+*.exe
+*.dll
+*.so
+*.dylib
 
-# 运行时状态（配置、密钥、日志、下载文件）
+# 运行时状态（配置、密钥、日志、下载与断点残留）
 /runtime/
+*.log
+*.geziresume
+*.gezi-deleting
 
-# 本地隔离工具链缓存
+# 本地隔离工具链缓存与测试覆盖率
 /.toolchain/
+coverage.out
 
-# 系统与编辑器杂项
+# 环境变量与敏感本地配置
+.env
+.env.*
+
+# 操作系统与编辑器杂项
 .DS_Store
+._*
 *.swp
 *.swo
 .idea/

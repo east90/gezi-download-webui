@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -18,6 +19,70 @@ const (
 	csrfHeaderValue = "webui"
 	maxJSONBodySize = 2 * 1024 * 1024 // 2 MB
 )
+
+// IsLoopbackListenAddr 判断监听地址是否仅绑定到本机回环接口（127.0.0.1 / ::1 / localhost）。
+// 绑定 0.0.0.0、::、空主机（如 ":8976"）或局域网 IP 时返回 false，以兼容 NAS 局域网与反向代理部署。
+func IsLoopbackListenAddr(addr string) bool {
+	s := strings.TrimSpace(addr)
+	if s == "" {
+		return false
+	}
+	host, _, err := net.SplitHostPort(s)
+	if err != nil {
+		// 兼容不带端口的裸主机名/IP（含带方括号的 IPv6 如 "[::1]"）
+		host = strings.TrimPrefix(strings.TrimSuffix(s, "]"), "[")
+	}
+	host = strings.TrimSpace(host)
+	if host == "" || host == "0.0.0.0" || host == "::" || host == "*" {
+		return false
+	}
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	// 去除可能的 IPv6 zone 标识（如 "::1%lo0"）
+	if idx := strings.IndexByte(host, '%'); idx >= 0 {
+		host = host[:idx]
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+// isLoopbackHostHeader 严格校验 HTTP Host 请求头（剥离端口与 IPv6 方括号后）
+// 是否为 127.0.0.1、localhost 或 ::1，抵御针对本机回环服务的 DNS Rebinding 攻击。
+func isLoopbackHostHeader(hostHeader string) bool {
+	s := strings.TrimSpace(hostHeader)
+	if s == "" {
+		return false
+	}
+	var host string
+	if h, _, err := net.SplitHostPort(s); err == nil {
+		host = h
+	} else if strings.HasPrefix(s, "[") && strings.HasSuffix(s, "]") {
+		host = s[1 : len(s)-1]
+	} else {
+		host = s
+	}
+	host = strings.TrimSpace(host)
+	if strings.EqualFold(host, "localhost") || host == "127.0.0.1" || host == "::1" {
+		return true
+	}
+	if ip := net.ParseIP(host); ip != nil && (ip.Equal(net.IPv4(127, 0, 0, 1)) || ip.Equal(net.IPv6loopback)) {
+		return true
+	}
+	return false
+}
+
+// hostGuard 在回环专用模式下拦截所有非本机回环 Host 的请求（含 GET、静态页、SSE、API），
+// 防止恶意网站通过 DNS Rebinding 访问本机 127.0.0.1 接口。
+func (s *HTTPServer) hostGuard(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s.loopbackOnly.Load() && !isLoopbackHostHeader(r.Host) {
+			writeError(w, http.StatusForbidden, "拒绝非本机回环 Host 请求（DNS Rebinding 防护）")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
 
 // csrfGuard 对所有 /api/* 写接口实施同源与自定义头双校验，
 // 防止恶意外部网页利用浏览器静默跨域请求本机 127.0.0.1 服务。

@@ -54,6 +54,9 @@ func main() {
 	}
 
 	srv := server.NewHTTPServer(app)
+	if server.IsLoopbackListenAddr(addr) {
+		srv.SetLoopbackOnly(true)
+	}
 	httpSrv := &http.Server{
 		Addr:              addr,
 		Handler:           srv.Handler(),

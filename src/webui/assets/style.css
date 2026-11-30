@@ -434,6 +434,20 @@ code {
 .log-line.WARN { color: var(--gold); }
 .log-line.ERROR { color: var(--danger); }
 
+.about-card { padding: 16px 18px; display: flex; flex-direction: column; gap: 10px; }
+.about-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.about-title-group { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.about-title-group h3 { margin: 0; font-size: 15.5px; }
+.about-links { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.about-link {
+  font-size: 12.5px; font-weight: 600; color: var(--accent);
+  text-decoration: none; padding: 4px 10px; border-radius: 999px;
+  background: var(--accent-soft); transition: background 0.14s, color 0.14s;
+}
+.about-link:hover { background: var(--accent); color: #fff; }
+.about-text { margin: 0; font-size: 13px; line-height: 1.65; color: var(--text); }
+.about-disclaimer { margin: 0; line-height: 1.55; }
+
 .modal-backdrop {
   position: fixed; inset: 0; background: rgba(15, 23, 42, 0.55);
   display: flex; align-items: center; justify-content: center; z-index: 100; padding: 16px;

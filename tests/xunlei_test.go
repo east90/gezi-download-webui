@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"sync"
@@ -591,4 +592,75 @@ func TestXunleiClientShareRestore10xBoostAltDeviceListOwnAndCleanup(t *testing.T
 		t.Fatalf("expected batchDelete [stored_xl_file_99], got %v", deletedIDs)
 	}
 	mu.Unlock()
+}
+
+func TestXunleiPassTokenCacheCapAndErrorBodyRedaction(t *testing.T) {
+	webJWT := makeFakeJWT(map[string]any{"aud": xunlei.WebClientID, "sub": "xl_cap_uid"})
+	leakedJWT := makeFakeJWT(map[string]any{"aud": xunlei.WebClientID, "sub": "MUST_NOT_LEAK_JWT"})
+
+	srv, _, tr := newMemTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case xunlei.AboutPath:
+			// 返回非 JSON 网关错误页，携带敏感令牌验证脱敏兜底
+			w.Header().Set("Content-Type", "text/plain")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("Gateway error access_token=super_secret_token_99999 Authorization: Bearer " + leakedJWT))
+		case xunlei.FilesPath:
+			w.Header().Set("Content-Type", "text/plain")
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = w.Write([]byte("Upstream failed captcha_token=cap_secret_888888&refresh_token=rt_secret_777777"))
+		case xunlei.ShareRootPath:
+			sid := r.URL.Query().Get("share_id")
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"share_status":    "OK",
+				"pass_code_token": "pct_" + sid,
+				"files":           []map[string]any{},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer func() {
+		tr.CloseIdleConnections()
+		srv.Close()
+	}()
+
+	cl := xunlei.NewClient(xunlei.ClientOptions{
+		PanToken:  webJWT,
+		DeviceID:  xunlei.NewIdentifier(),
+		Transport: tr,
+		APIBase:   srv.URL,
+		AuthBase:  srv.URL,
+	})
+
+	// 1) 非 JSON 异常响应体必须经过 redact.Redact 脱敏，绝不泄露明文令牌或 JWT
+	_, _, err := cl.Validate(context.Background())
+	if err == nil {
+		t.Fatalf("expected error on non-JSON response")
+	}
+	for _, secret := range []string{"super_secret_token_99999", leakedJWT} {
+		if strings.Contains(err.Error(), secret) {
+			t.Fatalf("unparseable response error leaked secret %q: %v", secret, err)
+		}
+	}
+
+	// 2) 非结构化 502 响应体在 safeOrTruncate 兜底时也必须脱敏
+	_, err = cl.ListOwnDir(context.Background(), "")
+	if err == nil {
+		t.Fatalf("expected error on 502 response")
+	}
+	for _, secret := range []string{"cap_secret_888888", "rt_secret_777777"} {
+		if strings.Contains(err.Error(), secret) {
+			t.Fatalf("502 error message leaked secret %q: %v", secret, err)
+		}
+	}
+
+	// 3) 连续解析 270 个不同 share_id（超出 256 上限），验证缓存收敛且不发生竞态或异常
+	for i := 0; i < 270; i++ {
+		sid := fmt.Sprintf("share_%03d", i)
+		if _, err := cl.ListShare(context.Background(), provider.ShareRef{Kind: provider.PanXunlei, ShareID: sid}, ""); err != nil {
+			t.Fatalf("ListShare %s failed: %v", sid, err)
+		}
+	}
 }

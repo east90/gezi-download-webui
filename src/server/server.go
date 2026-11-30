@@ -6,14 +6,16 @@ package server
 
 import (
 	"net/http"
+	"sync/atomic"
 
 	"gezi/webui"
 )
 
-// HTTPServer 封装全部 /api/v1/* 路由、CSRF 防护中间件与内嵌 WebUI 静态资源服务。
+// HTTPServer 封装全部 /api/v1/* 路由、回环 DNS Rebinding 防护、CSRF 防护中间件与内嵌 WebUI 静态资源服务。
 type HTTPServer struct {
-	app     *AppService
-	handler http.Handler
+	app          *AppService
+	loopbackOnly atomic.Bool
+	handler      http.Handler
 }
 
 // NewHTTPServer 构造完整的 HTTP 处理器（可直接挂载到 net/http.Server 或单元测试）。
@@ -87,8 +89,14 @@ func NewHTTPServer(app *AppService) *HTTPServer {
 	// 静态内嵌 WebUI
 	mux.Handle("/", webui.Handler())
 
-	s.handler = csrfGuard(mux)
+	s.handler = s.hostGuard(csrfGuard(mux))
 	return s
+}
+
+// SetLoopbackOnly 启用或关闭回环 Host 强校验（DNS Rebinding 防护）。
+// 仅在服务绑定到本机回环地址（127.0.0.1 / ::1 / localhost）时启用；0.0.0.0 / 局域网部署保持关闭。
+func (s *HTTPServer) SetLoopbackOnly(enabled bool) {
+	s.loopbackOnly.Store(enabled)
 }
 
 // Handler 返回可直接传入 http.Server.Handler 的根处理器。
