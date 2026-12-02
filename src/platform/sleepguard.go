@@ -9,12 +9,14 @@ import (
 	"sync"
 )
 
-// SleepGuard 在有活跃下载任务时阻止宿主机系统空闲休眠（macOS 下使用 caffeinate，其他平台无副作用）。
+// SleepGuard 在有活跃下载任务时阻止宿主机系统空闲休眠（macOS 下使用 caffeinate，Windows 下使用 PowerSetRequest + SetThreadExecutionState，其他平台无副作用）。
 type SleepGuard struct {
 	mu       sync.Mutex
 	disabled bool
 	active   int
+	guarding bool
 	cmd      *exec.Cmd
+	stopCh   chan struct{}
 	doneCh   chan struct{}
 }
 
@@ -60,14 +62,14 @@ func (g *SleepGuard) Release() {
 	}
 }
 
-// IsGuarding 返回当前是否正在持有防休眠子进程（或非零引用计数）。
+// IsGuarding 返回当前是否正在持有防休眠保活状态（或非零引用计数）。
 func (g *SleepGuard) IsGuarding() bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.disabled {
 		return g.active > 0
 	}
-	return g.cmd != nil
+	return g.guarding || g.cmd != nil
 }
 
 // Stop 强制停止防休眠并归零引用计数（进程优雅退机时调用）。

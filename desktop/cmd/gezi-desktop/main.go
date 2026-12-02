@@ -28,8 +28,8 @@ import (
 	"gezi/server"
 )
 
-// Version 为 GeZi Desktop 当前构建版本。
-const Version = "2.4.4"
+// Version 为 GeZi Desktop 当前构建版本（支持通过 -ldflags "-X main.Version=x.y.z" 覆盖）。
+var Version = "2.4.4"
 
 func init() {
 	// macOS AppKit / Cocoa 强制要求 UI 主循环固定在进程主 OS 线程上运行。
@@ -191,12 +191,13 @@ func main() {
 		sh.Quit()
 	}()
 
-	// 阻塞运行原生 Cocoa 主事件循环，退出时确保资源与断点已安全刷盘
+	// 阻塞运行原生桌面主事件循环，退出时确保资源与断点已安全刷盘
 	sh.Run()
 	shutdownAll()
 }
 
 func tryActivateExistingInstance(addr string) bool {
+	allowForegroundActivate()
 	targetURL := buildAccessURL(addr) + "/api/v1/desktop/activate"
 	req, err := http.NewRequest(http.MethodPost, targetURL, nil)
 	if err != nil {

@@ -148,9 +148,9 @@ type AppService struct {
 	beginStopOnce sync.Once
 	stopOnce      sync.Once
 	stopCh        chan struct{}
-	unsubTasks func()
-	unsubLogs  func()
-	bgWG       sync.WaitGroup
+	unsubTasks    func()
+	unsubLogs     func()
+	bgWG          sync.WaitGroup
 }
 
 // NewAppService 初始化全部核心模块并注册夸克/UC/阿里云盘/迅雷云盘四家 Provider。

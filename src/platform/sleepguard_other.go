@@ -2,7 +2,7 @@
 // Copyright (C) 2026  GeZi contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//go:build !darwin
+//go:build !darwin && !windows
 
 package platform
 

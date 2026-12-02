@@ -139,18 +139,18 @@ type TaskEvent struct {
 
 // SchedulerConfig 配置多任务下载调度器。
 type SchedulerConfig struct {
-	DataDir         string
-	Downloader      *Downloader
-	Settings        *appstore.SettingsStore
-	History         *appstore.HistoryStore
-	Protector       *secret.Protector
-	Resolver        TaskResolver
-	OnLog           func(string)
-	MinStealBytes   int64
-	DisableMoov     bool
-	CleanupTimeout  time.Duration
-	MaxAutoRetries  int // 任务级短暂网络失败自动重试上限（默认 2）
-	AutoRetryDelay  time.Duration
+	DataDir        string
+	Downloader     *Downloader
+	Settings       *appstore.SettingsStore
+	History        *appstore.HistoryStore
+	Protector      *secret.Protector
+	Resolver       TaskResolver
+	OnLog          func(string)
+	MinStealBytes  int64
+	DisableMoov    bool
+	CleanupTimeout time.Duration
+	MaxAutoRetries int // 任务级短暂网络失败自动重试上限（默认 2）
+	AutoRetryDelay time.Duration
 }
 
 // Scheduler 实现多网盘独立连接预算的任务调度、跨重启断点续传、终态转存清理与 SSE 事件广播。

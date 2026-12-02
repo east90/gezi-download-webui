@@ -552,11 +552,19 @@
   // ---------------- 首屏加载与 SSE 实时事件 ----------------
 
   function applyPlatformCapabilities() {
+    const osName = state.platform && state.platform.os ? state.platform.os : '';
+    const isWin = osName === 'windows';
     const canReveal = !!(state.platform && state.platform.can_reveal);
-    const showDesktopCard = isDesktopShell || (state.platform && state.platform.os === 'darwin');
+    const showDesktopCard = isDesktopShell || osName === 'darwin' || isWin;
     $('btn-open-outdir')?.classList.toggle('hidden', !canReveal);
     $('btn-settings-open-dir')?.classList.toggle('hidden', !canReveal);
     $('card-window-settings')?.classList.toggle('hidden', !showDesktopCard);
+
+    const trayLabel = isWin ? '系统托盘' : '状态栏';
+    const cardSub = document.querySelector('#card-window-settings .card-head .muted');
+    if (cardSub) cardSub.textContent = `${trayLabel}常驻与剪贴板联动`;
+    const minTrayBtn = document.querySelector('#close-action-picker [data-close-act="minimize_to_tray"]');
+    if (minTrayBtn) minTrayBtn.textContent = `最小化到${trayLabel}`;
   }
 
   function applyClipboardShare(payload, announce) {
@@ -1663,7 +1671,7 @@
               ? `<button type="button" class="btn btn-xs btn-play" data-task-act="play" data-id="${esc(t.id)}" title="拉起本机 VLC 边下边播">${svgIcon('play')}<span>边下边播</span></button>`
               : ''}
             ${canReveal && t.state !== 'cancelled'
-              ? `<button type="button" class="icon-btn" data-task-act="reveal" data-id="${esc(t.id)}" title="在访达/目录中定位">${svgIcon('folder')}</button>`
+              ? `<button type="button" class="icon-btn" data-task-act="reveal" data-id="${esc(t.id)}" title="${state.platform && state.platform.os === 'windows' ? '在资源管理器中定位' : '在访达/目录中定位'}">${svgIcon('folder')}</button>`
               : ''}
             ${t.state === 'downloading' || t.state === 'queued' || t.state === 'paused'
               ? `<button type="button" class="icon-btn" data-task-act="cancel" data-id="${esc(t.id)}" title="取消任务">${svgIcon('close')}</button>`
@@ -1983,6 +1991,7 @@
     // 桌面无边框标题栏按钮、原生拖拽与双击最大化
     $('desktop-titlebar')?.addEventListener('mousedown', (e) => {
       if (e.button !== 0 || e.target.closest('.titlebar-controls')) return;
+      if (e.detail >= 2) return;
       postDesktopAction('drag-main');
     });
     $('desktop-titlebar')?.addEventListener('dblclick', (e) => {
@@ -2069,7 +2078,8 @@
         try {
           const res = await api('PUT', '/api/v1/settings', state.settings);
           state.settings = res.settings;
-          const labels = { ask: '每次询问', minimize_to_tray: '最小化到状态栏', exit: '直接退出' };
+          const trayLabel = (state.platform && state.platform.os === 'windows') ? '系统托盘' : '状态栏';
+          const labels = { ask: '每次询问', minimize_to_tray: `最小化到${trayLabel}`, exit: '直接退出' };
           notify(`关闭按钮行为已设为：${labels[act] || act}`, 'ok');
         } catch (err) {
           notify('保存设置失败：' + err.message, 'err');

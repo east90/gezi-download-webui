@@ -1,0 +1,420 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "发布标签名（例如 v2.4.4；留空则自动读取 main.go 中的版本号）"
+        required: false
+        type: string
+        default: ""
+      draft:
+        description: "以草稿（Draft）形式创建 Release"
+        required: false
+        type: boolean
+        default: false
+      prerelease:
+        description: "标记为预发布版（Pre-release；标签含 '-' 时自动为 true）"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Resolve Release Metadata
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      draft: ${{ steps.meta.outputs.draft }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Determine tag and version
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_DRAFT: ${{ inputs.draft }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          if [[ "${EVENT_NAME}" == "push" ]]; then
+            TAG="${REF_NAME}"
+            DRAFT="false"
+            PRERELEASE="false"
+          else
+            TAG="${INPUT_TAG}"
+            if [[ -z "${TAG}" ]]; then
+              VER_DEFAULT="$(sed -nE 's/^(var|const) Version = "([^"]*)"/\2/p' src/cmd/gezi/main.go | head -n 1)"
+              TAG="v${VER_DEFAULT:-2.4.4}"
+            fi
+            DRAFT="${INPUT_DRAFT:-false}"
+            PRERELEASE="${INPUT_PRERELEASE:-false}"
+          fi
+
+          if [[ ! "${TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.+-]+)?$ ]]; then
+            echo "ERROR: 非法发布标签 '${TAG}'，请使用语义化版本标签（例如 v2.4.4 或 v2.5.0-rc.1）" >&2
+            exit 1
+          fi
+
+          VERSION="${TAG#v}"
+          if [[ "${TAG}" == *-* ]]; then
+            PRERELEASE="true"
+          fi
+
+          echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
+          echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
+          echo "draft=${DRAFT}" >> "${GITHUB_OUTPUT}"
+          echo "prerelease=${PRERELEASE}" >> "${GITHUB_OUTPUT}"
+          echo "Resolved release: tag=${TAG}, version=${VERSION}, draft=${DRAFT}, prerelease=${PRERELEASE}"
+
+  verify:
+    name: Quality Gate (Vet & Race Tests)
+    needs: prepare
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: src/go.mod
+          cache: false
+
+      - name: Verify src/ purity & gofmt
+        run: |
+          UNFORMATTED="$(gofmt -l src desktop tests)"
+          if [[ -n "${UNFORMATTED}" ]]; then
+            echo "ERROR: unformatted Go files:" >&2
+            echo "${UNFORMATTED}" >&2
+            exit 1
+          fi
+          if grep -q '^require ' src/go.mod; then
+            echo "ERROR: src/go.mod must remain zero third-party dependencies" >&2
+            exit 1
+          fi
+
+      - name: Cross-platform go vet
+        run: |
+          (
+            cd src
+            CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go vet ./...
+            CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go vet ./...
+            CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go vet ./...
+            CGO_ENABLED=0 GOOS=windows GOARCH=arm64 go vet ./...
+          )
+          (
+            cd desktop
+            CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go vet ./...
+            CGO_ENABLED=0 GOOS=windows GOARCH=arm64 go vet ./...
+          )
+          (cd tests && go vet ./...)
+
+      - name: Run full test suite with race detector
+        env:
+          GEZI_VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          ./scripts/package-docker.sh
+          ./scripts/package-windows-app.sh
+          ./scripts/test.sh -race
+
+  build-windows:
+    name: Build Windows Packages (Desktop + WebUI)
+    needs: [prepare, verify]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: desktop/go.mod
+          cache: false
+
+      - name: Package Windows native desktop clients (x64 & arm64)
+        env:
+          GEZI_VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          mkdir -p release-out
+          GOARCH_TARGET=amd64 \
+            GEZI_WIN_OUT_DIR="${PWD}/dist/gezi-windows-amd64" \
+            GEZI_WIN_ZIP_PATH="${PWD}/release-out/GeZi-v${GEZI_VERSION}-win-x64.zip" \
+            ./scripts/package-windows-app.sh
+
+          GOARCH_TARGET=arm64 \
+            GEZI_WIN_OUT_DIR="${PWD}/dist/gezi-windows-arm64" \
+            GEZI_WIN_ZIP_PATH="${PWD}/release-out/GeZi-v${GEZI_VERSION}-win-arm64.zip" \
+            ./scripts/package-windows-app.sh
+
+      - name: Package Windows pure Go WebUI bundle (amd64)
+        env:
+          GEZI_VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          GOOS_TARGET=windows GOARCH_TARGET=amd64 \
+            GEZI_PKG_OUT_DIR="${PWD}/dist/webui-windows-amd64" \
+            ./scripts/package.sh
+          python3 - "${PWD}/dist/webui-windows-amd64" "${PWD}/release-out/gezi-webui-v${GEZI_VERSION}-windows-amd64.zip" <<'PY'
+          import os, sys, zipfile
+          src_dir, out_zip = sys.argv[1:3]
+          with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
+              for name in sorted(os.listdir(src_dir)):
+                  full = os.path.join(src_dir, name)
+                  if os.path.isfile(full):
+                      zf.write(full, arcname=name)
+          PY
+          ls -lh release-out/
+
+      - name: Upload Windows release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: release-out/*
+          if-no-files-found: error
+
+  build-macos:
+    name: Build macOS Packages (GeZi.app + WebUI)
+    needs: [prepare, verify]
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: desktop/go.mod
+          cache: false
+
+      - name: Go vet (desktop darwin)
+        working-directory: desktop
+        env:
+          CGO_ENABLED: "1"
+        run: go vet ./...
+
+      - name: Package macOS native GeZi.app (arm64 & x64)
+        env:
+          GEZI_VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          mkdir -p release-out
+
+          GOARCH_TARGET=arm64 \
+            GEZI_MACOS_APP_PATH="${PWD}/dist/macos-arm64/GeZi.app" \
+            GEZI_MACOS_ZIP_PATH="${PWD}/release-out/GeZi-v${GEZI_VERSION}-macos-arm64.zip" \
+            ./scripts/package-macos-app.sh
+          "${PWD}/dist/macos-arm64/GeZi.app/Contents/MacOS/gezi-desktop" --version
+
+          GOARCH_TARGET=amd64 \
+            GEZI_MACOS_APP_PATH="${PWD}/dist/macos-x64/GeZi.app" \
+            GEZI_MACOS_ZIP_PATH="${PWD}/release-out/GeZi-v${GEZI_VERSION}-macos-x64.zip" \
+            ./scripts/package-macos-app.sh
+
+      - name: Package macOS pure Go WebUI bundles (arm64 & amd64)
+        env:
+          GEZI_VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          for arch in arm64 amd64; do
+            OUT_DIR="${PWD}/dist/gezi-webui-v${GEZI_VERSION}-darwin-${arch}"
+            GOOS_TARGET=darwin GOARCH_TARGET="${arch}" GEZI_PKG_OUT_DIR="${OUT_DIR}" ./scripts/package.sh
+            tar -C "${PWD}/dist" -czf "${PWD}/release-out/gezi-webui-v${GEZI_VERSION}-darwin-${arch}.tar.gz" "gezi-webui-v${GEZI_VERSION}-darwin-${arch}"
+          done
+          ls -lh release-out/
+
+      - name: Upload macOS release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-macos
+          path: release-out/*
+          if-no-files-found: error
+
+  build-linux-docker:
+    name: Build Linux WebUI & Synology Docker Offline Bundle
+    needs: [prepare, verify]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: src/go.mod
+          cache: false
+
+      - name: Package Linux pure Go WebUI bundles (amd64 & arm64)
+        env:
+          GEZI_VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          mkdir -p release-out
+          for arch in amd64 arm64; do
+            OUT_DIR="${PWD}/dist/gezi-webui-v${GEZI_VERSION}-linux-${arch}"
+            GOOS_TARGET=linux GOARCH_TARGET="${arch}" GEZI_PKG_OUT_DIR="${OUT_DIR}" ./scripts/package.sh
+            tar -C "${PWD}/dist" -czf "${PWD}/release-out/gezi-webui-v${GEZI_VERSION}-linux-${arch}.tar.gz" "gezi-webui-v${GEZI_VERSION}-linux-${arch}"
+          done
+
+      - name: Package Synology NAS / Linux FROM scratch Docker offline tar
+        env:
+          GEZI_VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          DOCKER_DIR="${PWD}/dist/gezi-synology-v${GEZI_VERSION}-linux-amd64"
+          GEZI_DOCKER_OUT_DIR="${DOCKER_DIR}" ./scripts/package-docker.sh
+          tar -C "${PWD}/dist" -czf "${PWD}/release-out/gezi-synology-v${GEZI_VERSION}-linux-amd64.tar.gz" "gezi-synology-v${GEZI_VERSION}-linux-amd64"
+          ls -lh release-out/
+
+      - name: Upload Linux & Docker release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-linux-docker
+          path: release-out/*
+          if-no-files-found: error
+
+  publish-ghcr:
+    name: Publish Multi-Arch Docker Image to GHCR
+    needs: [prepare, verify]
+    if: ${{ needs.prepare.outputs.draft != 'true' }}
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Compute Docker image tags
+        id: docker_meta
+        env:
+          OWNER: ${{ github.repository_owner }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+        run: |
+          OWNER_LOWER="$(echo "${OWNER}" | tr '[:upper:]' '[:lower:]')"
+          IMAGE="ghcr.io/${OWNER_LOWER}/gezi-web"
+          TAGS="${IMAGE}:${VERSION}"
+          if [[ "${PRERELEASE}" != "true" ]]; then
+            TAGS="${TAGS},${IMAGE}:latest"
+          fi
+          echo "tags=${TAGS}" >> "${GITHUB_OUTPUT}"
+          echo "GHCR tags: ${TAGS}"
+
+      - name: Build and push multi-arch FROM scratch image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/docker/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.docker_meta.outputs.tags }}
+          build-args: |
+            VERSION=${{ needs.prepare.outputs.version }}
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [prepare, build-windows, build-macos, build-linux-docker]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download all release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          pattern: release-*
+          merge-multiple: true
+
+      - name: Generate unified SHA256SUMS.txt
+        run: |
+          cd release-assets
+          rm -f SHA256SUMS.txt
+          LC_ALL=C sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Build Release Notes
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          OWNER_LOWER="$(echo "${OWNER}" | tr '[:upper:]' '[:lower:]')"
+          cat > release-notes.md <<EOF
+          ## GeZi-Web ${TAG}（跨平台四网盘高并发下载器）
+
+          基于纯 Go 标准库（核心引擎零第三方依赖、零外部 CDN）构建，支持夸克 / UC / 阿里云盘 / 迅雷云盘四网盘高并发下载。
+
+          ### 下载选择指引
+
+          | 平台 / 形态 | 推荐安装包 | 说明 |
+          | --- | --- | --- |
+          | **Windows 10/11 (x64)** | \`GeZi-v${VERSION}-win-x64.zip\` | 双击运行 \`GeZi.exe\`，原生 Win32 + Edge WebView2 + 系统托盘常驻 |
+          | **Windows 11 (ARM64)** | \`GeZi-v${VERSION}-win-arm64.zip\` | Windows ARM64 原生桌面版 |
+          | **macOS Apple Silicon (M 系列)** | \`GeZi-v${VERSION}-macos-arm64.zip\` | 解压后将 \`GeZi.app\` 拖入「应用程序」，原生 Cocoa + WebKit + 菜单栏驻留 |
+          | **macOS Intel (x64)** | \`GeZi-v${VERSION}-macos-x64.zip\` | Intel Mac 原生桌面版 |
+          | **群晖 NAS / Linux Docker 离线导入** | \`gezi-synology-v${VERSION}-linux-amd64.tar.gz\` | 内含 \`FROM scratch\` 离线镜像 \`gezi-web-amd64.tar\` 与 \`docker-compose.yml\` |
+          | **纯 Go 命令行 / WebUI 版** | \`gezi-webui-v${VERSION}-<os>-<arch>.*\` | 适合服务器、NAS 裸跑或自定义启动参数 |
+
+          > **Docker 在线拉取（如已启用 GHCR）**：\`docker pull ghcr.io/${OWNER_LOWER}/gezi-web:${VERSION}\`
+          >
+          > **完整性校验**：下载后可对照 \`SHA256SUMS.txt\` 校验安装包哈希；若 macOS 首次打开提示「无法验证开发者」，请右键 \`GeZi.app\` 选择「打开」或在终端执行 \`xattr -cr /Applications/GeZi.app\`。
+          EOF
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          DRAFT: ${{ needs.prepare.outputs.draft }}
+          PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+          TARGET_SHA: ${{ github.sha }}
+        run: |
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            echo "Release ${TAG} 已存在，覆写上传全部最新产物..."
+            gh release upload "${TAG}" release-assets/* --clobber
+            gh release edit "${TAG}" --notes-file release-notes.md
+          else
+            ARGS=(
+              release create "${TAG}"
+              release-assets/*
+              --title "GeZi-Web ${TAG}"
+              --notes-file release-notes.md
+              --generate-notes
+            )
+            if [[ "${DRAFT}" == "true" ]]; then
+              ARGS+=(--draft)
+            fi
+            if [[ "${PRERELEASE}" == "true" ]]; then
+              ARGS+=(--prerelease)
+            fi
+            if ! git ls-remote --tags origin "refs/tags/${TAG}" | grep -q .; then
+              ARGS+=(--target "${TARGET_SHA}")
+            fi
+            gh "${ARGS[@]}"
+          fi

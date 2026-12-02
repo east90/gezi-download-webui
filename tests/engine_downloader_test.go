@@ -529,8 +529,8 @@ func (m *mockSchedulerResolver) resolveCount(taskID string) int {
 }
 
 func TestSchedulerMultiTaskRestartResumeAndCleanupStored(t *testing.T) {
-	fastData, fastHash := makeDeterministicData(1024 * 1024)       // 1 MB
-	slowData, slowHash := makeDeterministicData(2 * 1024 * 1024)   // 2 MB
+	fastData, fastHash := makeDeterministicData(1024 * 1024)     // 1 MB
+	slowData, slowHash := makeDeterministicData(2 * 1024 * 1024) // 2 MB
 	var slowThrottle atomic.Bool
 	slowThrottle.Store(true)
 	var slowServed atomic.Int64

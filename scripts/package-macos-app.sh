@@ -4,8 +4,21 @@ set -euo pipefail
 
 source "$(cd "$(dirname "$0")" && pwd)/env.sh"
 
-VERSION="2.4.4"
-APP_BUNDLE="${GEZI_ROOT}/dist/GeZi.app"
+DEFAULT_VERSION="$(sed -nE 's/^(var|const) Version = "([^"]*)"/\2/p' "${GEZI_ROOT}/desktop/cmd/gezi-desktop/main.go" | head -n 1)"
+VERSION="${GEZI_VERSION:-${DEFAULT_VERSION:-2.4.4}}"
+VERSION="${VERSION#v}"
+GOARCH_TARGET="${GOARCH_TARGET:-$(go env GOARCH)}"
+case "${GOARCH_TARGET}" in
+  amd64) CLANG_ARCH="x86_64" ;;
+  arm64) CLANG_ARCH="arm64" ;;
+  *)
+    echo "错误：不支持的 macOS 目标架构 GOARCH_TARGET=${GOARCH_TARGET}" >&2
+    exit 1
+    ;;
+esac
+
+APP_BUNDLE="${GEZI_MACOS_APP_PATH:-${GEZI_ROOT}/dist/GeZi.app}"
+ZIP_PATH="${GEZI_MACOS_ZIP_PATH:-}"
 CONTENTS_DIR="${APP_BUNDLE}/Contents"
 MACOS_DIR="${CONTENTS_DIR}/MacOS"
 RES_DIR="${CONTENTS_DIR}/Resources"
@@ -72,10 +85,12 @@ fi
 sips -g format -g pixelWidth "${ICNS_PATH}" >/dev/null
 cp "${ICNS_PATH}" "${RES_DIR}/AppIcon.icns"
 
-echo "2/4 编译原生桌面壳 desktop/cmd/gezi-desktop (CGO_ENABLED=1, Cocoa + WebKit)..."
+echo "2/4 编译原生桌面壳 desktop/cmd/gezi-desktop (v${VERSION}, darwin/${GOARCH_TARGET}, CGO_ENABLED=1, Cocoa + WebKit)..."
 (
   cd "${GEZI_ROOT}/desktop"
-  CGO_ENABLED=1 go build -trimpath -ldflags="-s -w" -o "${BIN_PATH}" ./cmd/gezi-desktop
+  CGO_ENABLED=1 GOOS=darwin GOARCH="${GOARCH_TARGET}" \
+    CGO_CFLAGS="-arch ${CLANG_ARCH}" CGO_LDFLAGS="-arch ${CLANG_ARCH}" \
+    go build -trimpath -ldflags="-s -w -X main.Version=${VERSION}" -o "${BIN_PATH}" ./cmd/gezi-desktop
 )
 chmod +x "${BIN_PATH}"
 
@@ -120,11 +135,19 @@ cat > "${CONTENTS_DIR}/Info.plist" <<EOF
 </plist>
 EOF
 
-echo "4/4 执行 Apple Silicon 本机 ad-hoc 代码签名与校验..."
+echo "4/4 执行 macOS 本机 ad-hoc 代码签名与校验 (${GOARCH_TARGET})..."
 codesign --force --deep --sign - "${APP_BUNDLE}"
 codesign --verify --deep --strict "${APP_BUNDLE}"
 
 rm -rf "${ICONSET_DIR}" "${ICNS_PATH}"
+
+if [[ -n "${ZIP_PATH}" ]]; then
+  mkdir -p "$(dirname "${ZIP_PATH}")"
+  rm -f "${ZIP_PATH}"
+  ditto -c -k --sequesterRsrc --keepParent "${APP_BUNDLE}" "${ZIP_PATH}"
+  echo "Packaged macOS Archive: ${ZIP_PATH}"
+  ls -lh "${ZIP_PATH}"
+fi
 
 echo "Packaged macOS App: ${APP_BUNDLE}"
 du -sh "${APP_BUNDLE}"

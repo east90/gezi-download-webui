@@ -7,9 +7,10 @@ source "$(dirname "$0")/env.sh"
 OUT_DIR="${GEZI_DOCKER_OUT_DIR:-${GEZI_ROOT}/dist/gezi-synology-amd64}"
 TAR_PATH="${OUT_DIR}/gezi-web-amd64.tar"
 
-# 从 src/cmd/gezi/main.go 提取版本号（兜底 2.4.4）
-VERSION="$(sed -n 's/^const Version = "\([^"]*\)"/\1/p' "${GEZI_ROOT}/src/cmd/gezi/main.go" | head -n 1)"
-VERSION="${VERSION:-2.4.4}"
+# 从 GEZI_VERSION 或 src/cmd/gezi/main.go 提取版本号（兜底 2.4.4）
+DEFAULT_VERSION="$(sed -nE 's/^(var|const) Version = "([^"]*)"/\2/p' "${GEZI_ROOT}/src/cmd/gezi/main.go" | head -n 1)"
+VERSION="${GEZI_VERSION:-${DEFAULT_VERSION:-2.4.4}}"
+VERSION="${VERSION#v}"
 
 # 定位宿主机系统根证书束（供 FROM scratch 容器严格校验证书）
 CA_BUNDLE="${CA_BUNDLE_PATH:-}"
@@ -36,7 +37,7 @@ echo "1/3 交叉编译 linux/amd64 静态二进制 (CGO_ENABLED=0, v${VERSION}).
 (
   cd "${GEZI_ROOT}/src"
   CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
-    go build -trimpath -ldflags="-s -w" -o "${STAGE_DIR}/gezi" ./cmd/gezi
+    go build -trimpath -ldflags="-s -w -X main.Version=${VERSION}" -o "${STAGE_DIR}/gezi" ./cmd/gezi
 )
 
 echo "2/3 免守护进程打包标准 Docker 离线镜像 (${TAR_PATH})..."

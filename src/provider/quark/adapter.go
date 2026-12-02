@@ -40,13 +40,15 @@ func RegisterInto(reg *provider.Registry, baseOpts ClientOptions) {
 // Inner 返回底层夸克客户端，便于上层调用夸克特有能力（如双模式 SaveAndGetLinks / 分页）。
 func (a *ProviderAdapter) Inner() *Client { return a.client }
 
-func (a *ProviderAdapter) Kind() provider.PanKind           { return a.client.Kind() }
-func (a *ProviderAdapter) DisplayName() string              { return a.client.Kind().DisplayName() }
-func (a *ProviderAdapter) Capabilities() provider.Capabilities { return provider.CapabilitiesOf(a.client.Kind()) }
-func (a *ProviderAdapter) IsLoggedIn() bool                 { return a.client.CookieString() != "" }
-func (a *ProviderAdapter) AccountName() string              { return a.client.AccountName() }
-func (a *ProviderAdapter) AvatarURL() string                { return a.client.AvatarURL() }
-func (a *ProviderAdapter) LastError() string                { return a.client.LastError() }
+func (a *ProviderAdapter) Kind() provider.PanKind { return a.client.Kind() }
+func (a *ProviderAdapter) DisplayName() string    { return a.client.Kind().DisplayName() }
+func (a *ProviderAdapter) Capabilities() provider.Capabilities {
+	return provider.CapabilitiesOf(a.client.Kind())
+}
+func (a *ProviderAdapter) IsLoggedIn() bool    { return a.client.CookieString() != "" }
+func (a *ProviderAdapter) AccountName() string { return a.client.AccountName() }
+func (a *ProviderAdapter) AvatarURL() string   { return a.client.AvatarURL() }
+func (a *ProviderAdapter) LastError() string   { return a.client.LastError() }
 
 func (a *ProviderAdapter) Validate(ctx context.Context) (bool, string, error) {
 	return a.client.Validate(ctx)

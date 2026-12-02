@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"unicode/utf8"
 )
@@ -46,13 +47,15 @@ var multiExtensions = []string{
 	".tar.lzma",
 }
 
-// SanitizeFileName 将网盘原始文件名清理为 POSIX 安全的单段文件名。
-// 绝不返回空串、"."、".." 或包含 '/' 的字符串，且长度严格 <= 255 字节。
+// SanitizeFileName 将网盘原始文件名清理为当前操作系统安全的单段文件名。
+// 绝不返回空串、"."、".." 或包含路径分隔符的字符串，且长度严格 <= 255 字节；
+// 在 Windows 上额外过滤非法字符（: * ? " < > |）、末尾点号与保留设备名（CON/NUL/COM1 等）。
 func SanitizeFileName(name string) string {
 	if strings.TrimSpace(name) == "" {
 		return DefaultFileName
 	}
 
+	isWin := runtime.GOOS == "windows"
 	var b strings.Builder
 	b.Grow(len(name))
 	for _, r := range name {
@@ -61,22 +64,52 @@ func SanitizeFileName(name string) string {
 			b.WriteByte('_')
 			continue
 		}
+		if isWin && (r == ':' || r == '*' || r == '?' || r == '"' || r == '<' || r == '>' || r == '|') {
+			b.WriteByte('_')
+			continue
+		}
 		b.WriteRune(r)
 	}
 
 	s := strings.TrimSpace(b.String())
-	s = strings.TrimRight(s, " ")
+	if isWin {
+		s = strings.TrimRight(s, ". ")
+	} else {
+		s = strings.TrimRight(s, " ")
+	}
 	if s == "" || s == "." || s == ".." {
 		return DefaultFileName
+	}
+	if isWin && isWindowsReservedName(s) {
+		s = "_" + s
 	}
 	if len(s) > MaxSegmentBytes {
 		s = truncateFileNameUTF8(s, MaxSegmentBytes)
 	}
 	s = strings.TrimSpace(s)
+	if isWin {
+		s = strings.TrimRight(s, ". ")
+	}
 	if s == "" || s == "." || s == ".." {
 		return DefaultFileName
 	}
 	return s
+}
+
+func isWindowsReservedName(name string) bool {
+	base := name
+	if dot := strings.IndexByte(base, '.'); dot >= 0 {
+		base = base[:dot]
+	}
+	base = strings.ToUpper(strings.TrimSpace(base))
+	switch base {
+	case "CON", "PRN", "AUX", "NUL",
+		"COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+		"LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9":
+		return true
+	default:
+		return false
+	}
 }
 
 // truncateFileNameUTF8 按 UTF-8 字节数截断文件名，优先保留扩展名且不切断多字节字符。
@@ -126,7 +159,7 @@ func SafeJoin(baseDir string, relParts ...string) (string, error) {
 		if strings.ContainsRune(part, '\x00') {
 			return "", ErrPathTraversal
 		}
-		if filepath.IsAbs(part) || strings.HasPrefix(part, "/") || strings.HasPrefix(part, "\\") {
+		if filepath.IsAbs(part) || filepath.VolumeName(part) != "" || strings.HasPrefix(part, "/") || strings.HasPrefix(part, "\\") {
 			return "", ErrPathTraversal
 		}
 		// 同时按 '/' 和 '\' 切分以防跨平台混合分隔符绕过

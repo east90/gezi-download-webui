@@ -13,6 +13,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -1045,7 +1046,7 @@ func (s *HTTPServer) handleSystemReveal(w http.ResponseWriter, r *http.Request) 
 	}
 	safePath, allowed := s.isAllowedRevealPath(body.Path)
 	if !allowed {
-		writeError(w, http.StatusForbidden, "仅允许在访达中定位下载目录或已记录的下载文件")
+		writeError(w, http.StatusForbidden, "仅允许在文件管理器中定位下载目录或已记录的下载文件")
 		return
 	}
 	if err := platform.RevealInFinder(safePath); err != nil {
@@ -1120,7 +1121,19 @@ func resolveCanonicalPath(absPath string) string {
 }
 
 func isPathWithinDir(target, baseDir string) bool {
-	rel, err := filepath.Rel(filepath.Clean(baseDir), filepath.Clean(target))
+	cleanBase := filepath.Clean(baseDir)
+	cleanTarget := filepath.Clean(target)
+	if runtime.GOOS == "windows" {
+		if strings.EqualFold(cleanBase, cleanTarget) {
+			return true
+		}
+		if !strings.EqualFold(filepath.VolumeName(cleanBase), filepath.VolumeName(cleanTarget)) {
+			return false
+		}
+		cleanBase = strings.ToLower(cleanBase)
+		cleanTarget = strings.ToLower(cleanTarget)
+	}
+	rel, err := filepath.Rel(cleanBase, cleanTarget)
 	if err != nil {
 		return false
 	}
@@ -1137,6 +1150,12 @@ func sameCanonicalPath(absTarget, canonTarget, allowed string) bool {
 	absAllowed, err := filepath.Abs(filepath.Clean(allowed))
 	if err != nil {
 		return false
+	}
+	if runtime.GOOS == "windows" {
+		if strings.EqualFold(absTarget, absAllowed) {
+			return true
+		}
+		return strings.EqualFold(canonTarget, resolveCanonicalPath(absAllowed))
 	}
 	if absTarget == absAllowed {
 		return true

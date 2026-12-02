@@ -8,6 +8,7 @@
 *.dll
 *.so
 *.dylib
+*.syso
 
 # 运行时状态（配置、密钥、日志、下载与断点残留）
 /runtime/

@@ -355,12 +355,12 @@ func TestQuarkDownloadMultiEntryQualityAndFastPath(t *testing.T) {
 
 func TestQuarkSaveAndGetLinksCleanupAndCapacity32003FastFail(t *testing.T) {
 	var (
-		taskPollCount  atomic.Int32
-		simulate32003  atomic.Bool
-		mkdirCalled    atomic.Bool
-		deletedFIDs    []string
-		purgedRecs     []string
-		mu             sync.Mutex
+		taskPollCount atomic.Int32
+		simulate32003 atomic.Bool
+		mkdirCalled   atomic.Bool
+		deletedFIDs   []string
+		purgedRecs    []string
+		mu            sync.Mutex
 	)
 
 	mux := http.NewServeMux()

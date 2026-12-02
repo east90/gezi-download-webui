@@ -5,7 +5,8 @@
 // Package accountstore 实现按网盘物理目录隔离的多账号加密档案库（对照 AccountStore.cs）。
 //
 // 存储布局：
-//   <dataDir>/accounts/<panKind>/<safeKey>.json   （权限严格 0600，原子写入）
+//
+//	<dataDir>/accounts/<panKind>/<safeKey>.json   （权限严格 0600，原子写入）
 //
 // 核心安全与防串号铁律：
 //   - 目录名 (<panKind>) 是归属唯一权威，读取时强制以目录名覆盖 PanKind，物理杜绝跨网盘串号。

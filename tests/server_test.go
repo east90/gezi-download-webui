@@ -150,8 +150,8 @@ func TestServerStaticWebUICSRFAndSettings(t *testing.T) {
 }
 
 func TestServerEndToEndQRShareDownloadSSEExportAndCleanup(t *testing.T) {
-	smallData, smallHash := makeDeterministicData(512 * 1024)       // 512 KB -> auto 免转存
-	bigData, bigHash := makeDeterministicData(1536 * 1024)          // 1.5 MB（模拟 >10MB 在 share 里报错或走 save）
+	smallData, smallHash := makeDeterministicData(512 * 1024) // 512 KB -> auto 免转存
+	bigData, bigHash := makeDeterministicData(1536 * 1024)    // 1.5 MB（模拟 >10MB 在 share 里报错或走 save）
 	var (
 		qrStep        atomic.Int32
 		deletedFIDs   []string

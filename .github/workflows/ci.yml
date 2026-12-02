@@ -8,9 +8,16 @@ on:
     branches:
       - main
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   vet-test-build:
-    name: Vet, Race Tests & Cross-Build
+    name: Format, Vet, Race Tests & Cross-Build
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -20,34 +27,64 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version-file: src/go.mod
+          cache: false
 
-      - name: Go vet (src)
-        working-directory: src
-        run: go vet ./...
+      - name: Verify gofmt formatting
+        run: |
+          UNFORMATTED="$(gofmt -l src desktop tests)"
+          if [[ -n "${UNFORMATTED}" ]]; then
+            echo "以下 Go 文件未通过 gofmt 格式化检查：" >&2
+            echo "${UNFORMATTED}" >&2
+            exit 1
+          fi
 
-      - name: Go vet (tests)
-        working-directory: tests
-        run: go vet ./...
+      - name: Verify src/ purity (zero third-party deps & zero artifacts)
+        run: |
+          if grep -q '^require ' src/go.mod; then
+            echo "ERROR: src/go.mod must remain zero third-party dependencies" >&2
+            exit 1
+          fi
+          BAD_FILES="$(find src -type f \( -name '*_test.go' -o -name '*.syso' -o -name '*.exe' -o -name '*.dll' -o -name '*.so' -o -name '*.dylib' \))"
+          if [[ -n "${BAD_FILES}" ]]; then
+            echo "ERROR: unexpected files found in src/:" >&2
+            echo "${BAD_FILES}" >&2
+            exit 1
+          fi
+
+      - name: Cross-platform go vet (src, desktop, tests)
+        run: |
+          (
+            cd src
+            CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go vet ./...
+            CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go vet ./...
+            CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go vet ./...
+            CGO_ENABLED=0 GOOS=windows GOARCH=arm64 go vet ./...
+          )
+          (
+            cd desktop
+            CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go vet ./...
+            CGO_ENABLED=0 GOOS=windows GOARCH=arm64 go vet ./...
+          )
+          (cd tests && go vet ./...)
+
+      - name: Package Docker tar & Windows desktop client for integrity tests
+        run: |
+          ./scripts/package-docker.sh
+          ./scripts/package-windows-app.sh
+          GOARCH_TARGET=arm64 GEZI_WIN_OUT_DIR=/tmp/gezi-win-arm64 GEZI_WIN_ZIP_PATH=/tmp/gezi-win-arm64.zip ./scripts/package-windows-app.sh
 
       - name: Run full test suite with race detector
-        working-directory: tests
-        run: go test -race -v ./...
+        run: ./scripts/test.sh -race
 
-      - name: Verify pure-static darwin/arm64 cross-build
+      - name: Verify pure-static cross-builds (src/cmd/gezi)
         working-directory: src
-        env:
-          CGO_ENABLED: "0"
-          GOOS: darwin
-          GOARCH: arm64
-        run: go build -trimpath -ldflags="-s -w" -o /tmp/gezi-darwin-arm64 ./cmd/gezi
-
-      - name: Verify pure-static linux/amd64 cross-build
-        working-directory: src
-        env:
-          CGO_ENABLED: "0"
-          GOOS: linux
-          GOARCH: amd64
-        run: go build -trimpath -ldflags="-s -w" -o /tmp/gezi-linux-amd64 ./cmd/gezi
+        run: |
+          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o /tmp/gezi-darwin-arm64 ./cmd/gezi
+          CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o /tmp/gezi-darwin-amd64 ./cmd/gezi
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o /tmp/gezi-linux-amd64 ./cmd/gezi
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o /tmp/gezi-linux-arm64 ./cmd/gezi
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o /tmp/gezi-windows-amd64.exe ./cmd/gezi
+          CGO_ENABLED=0 GOOS=windows GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o /tmp/gezi-windows-arm64.exe ./cmd/gezi
 
   macos-desktop-build:
     name: macOS Native GeZi.app Build & Sign
@@ -60,6 +97,7 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version-file: desktop/go.mod
+          cache: false
 
       - name: Go vet (desktop)
         working-directory: desktop
@@ -67,7 +105,8 @@ jobs:
           CGO_ENABLED: "1"
         run: go vet ./...
 
-      - name: Package and ad-hoc sign dist/GeZi.app
+      - name: Package and ad-hoc sign GeZi.app (arm64 & amd64)
         run: |
-          ./scripts/package-macos-app.sh
+          GOARCH_TARGET=arm64 ./scripts/package-macos-app.sh
           ./dist/GeZi.app/Contents/MacOS/gezi-desktop --version
+          GOARCH_TARGET=amd64 GEZI_MACOS_APP_PATH=/tmp/GeZi-amd64.app ./scripts/package-macos-app.sh

@@ -120,9 +120,11 @@ func NewClient(opts ClientOptions) *Client {
 
 // ---------------- 状态访问器 ----------------
 
-func (c *Client) Kind() provider.PanKind           { return provider.PanXunlei }
-func (c *Client) DisplayName() string              { return provider.PanXunlei.DisplayName() }
-func (c *Client) Capabilities() provider.Capabilities { return provider.CapabilitiesOf(provider.PanXunlei) }
+func (c *Client) Kind() provider.PanKind { return provider.PanXunlei }
+func (c *Client) DisplayName() string    { return provider.PanXunlei.DisplayName() }
+func (c *Client) Capabilities() provider.Capabilities {
+	return provider.CapabilitiesOf(provider.PanXunlei)
+}
 
 func (c *Client) IsLoggedIn() bool {
 	c.stateMu.RLock()

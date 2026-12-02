@@ -224,7 +224,7 @@ func TestDockerImageTarIntegrity(t *testing.T) {
 			t.Fatal("gezi binary must be statically linked (no PT_INTERP) for FROM scratch")
 		}
 	}
-	// 物理隔离红线校验：Linux/Docker ELF 绝不能混入任何 macOS Cocoa/WebKit/桌面命令字符串或 GUI 符号
+	// 物理隔离红线校验：Linux/Docker ELF 绝不能混入任何 macOS/Windows GUI 符号或平台专属命令
 	for _, forbidden := range []string{
 		"WKWebView",
 		"NSStatusBar",
@@ -232,9 +232,13 @@ func TestDockerImageTarIntegrity(t *testing.T) {
 		"gezi_darwin_run",
 		"/usr/bin/caffeinate",
 		"/Applications/VLC.app",
+		"Shell_NotifyIconW",
+		"EmbeddedBrowserWebView",
+		"CreateWebViewEnvironmentWithOptionsInternal",
+		"PowerCreateRequest",
 	} {
 		if bytes.Contains(geziBin.data, []byte(forbidden)) {
-			t.Fatalf("Linux Docker ELF must not contain macOS/GUI symbol or command %q", forbidden)
+			t.Fatalf("Linux Docker ELF must not contain macOS/Windows GUI symbol or command %q", forbidden)
 		}
 	}
 
