@@ -5,7 +5,7 @@
 
 FROM --platform=$BUILDPLATFORM golang:1.27-alpine AS builder
 ARG TARGETARCH=amd64
-ARG VERSION=2.4.4
+ARG VERSION=2.4.6
 WORKDIR /build/src
 RUN apk add --no-cache ca-certificates
 COPY src/ ./
@@ -16,7 +16,7 @@ RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} \
     chmod 1777 /rootfs/tmp
 
 FROM scratch
-ARG VERSION=2.4.4
+ARG VERSION=2.4.6
 LABEL org.opencontainers.image.title="GeZi-Web" \
       org.opencontainers.image.description="Cross-platform multi-cloud downloader (Pure Go stdlib + Embedded WebUI)" \
       org.opencontainers.image.version="${VERSION}" \

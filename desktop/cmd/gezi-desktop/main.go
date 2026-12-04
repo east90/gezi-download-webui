@@ -29,7 +29,7 @@ import (
 )
 
 // Version 为 GeZi Desktop 当前构建版本（支持通过 -ldflags "-X main.Version=x.y.z" 覆盖）。
-var Version = "2.4.4"
+var Version = "2.4.6"
 
 func init() {
 	// macOS AppKit / Cocoa 强制要求 UI 主循环固定在进程主 OS 线程上运行。

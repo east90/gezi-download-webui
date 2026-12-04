@@ -1,4 +1,4 @@
-# GeZi-Web v2.4.4（鸽子下载器 · 跨平台四网盘 Go + WebUI 版）
+# GeZi-Web v2.4.6（鸽子下载器 · 跨平台四网盘 Go + WebUI 版）
 
 基于 **Go 1.27 标准库（核心引擎零第三方依赖、零 `cgo`、零 `node_modules`、零外部 CDN）** 与 1:1 复刻上游视觉交互的离线内嵌 WebUI 构建的跨平台多网盘高并发下载器，协议与功能基线完整对标上游开源项目 [GeZi-downloader](https://github.com/huaotem-bot/GeZi-downloader) **v2.4.4**（`Copyright (C) 2026 Yi Yuan`，GNU AGPL-3.0），支持 **Windows 原生桌面与托盘驻留版（`GeZi.exe`）**、**macOS 原生桌面与菜单栏驻留版（`GeZi.app`）**、**跨平台纯 Go WebUI 版** 与 **Linux / 群晖 NAS 极简 `FROM scratch` Docker** 四形态部署。
 
@@ -46,7 +46,7 @@
 # 运行全量测试（支持 -race 并发竞态检测）
 ./scripts/test.sh -race
 
-# 打包 Windows 原生桌面与托盘驻留版至 dist/gezi-windows-amd64/GeZi.exe 与 dist/GeZi-v2.4.4-win-x64.zip（纯 Go 零 CGO，可在 macOS/Linux 直接交叉打包）
+# 打包 Windows 原生桌面与托盘驻留版至 dist/gezi-windows-amd64/GeZi.exe 与 dist/GeZi-v2.4.6-win-x64.zip（纯 Go 零 CGO，可在 macOS/Linux 直接交叉打包）
 ./scripts/package-windows-app.sh
 
 # 打包 macOS 原生桌面与菜单栏驻留版至 dist/GeZi.app（原生 Cocoa + WebKit，自动生成图标并签名）
@@ -74,7 +74,7 @@
 - `--data-dir` / `GEZI_DATA_DIR`：数据目录（默认 `./runtime`，容器内默认 `/config`）
 - `GEZI_DOWNLOAD_DIR`：首次启动时的默认下载目录（容器内默认 `/downloads`）
 - `--open`：启动后自动在系统默认浏览器打开 WebUI
-- `--version`：打印版本号（`gezi-web 2.4.4`）
+- `--version`：打印版本号（`gezi-web 2.4.6`）
 
 ## GitHub Actions 自动发包（Release）
 

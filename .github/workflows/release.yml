@@ -59,7 +59,7 @@ jobs:
             TAG="${INPUT_TAG}"
             if [[ -z "${TAG}" ]]; then
               VER_DEFAULT="$(sed -nE 's/^(var|const) Version = "([^"]*)"/\2/p' src/cmd/gezi/main.go | head -n 1)"
-              TAG="v${VER_DEFAULT:-2.4.4}"
+              TAG="v${VER_DEFAULT:-2.4.6}"
             fi
             DRAFT="${INPUT_DRAFT:-false}"
             PRERELEASE="${INPUT_PRERELEASE:-false}"
@@ -93,6 +93,7 @@ jobs:
         uses: actions/setup-go@v6
         with:
           go-version-file: src/go.mod
+          check-latest: true
           cache: false
 
       - name: Verify src/ purity & gofmt
@@ -114,6 +115,7 @@ jobs:
             cd src
             CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go vet ./...
             CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go vet ./...
+            CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go vet ./...
             CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go vet ./...
             CGO_ENABLED=0 GOOS=windows GOARCH=arm64 go vet ./...
           )
@@ -144,6 +146,7 @@ jobs:
         uses: actions/setup-go@v6
         with:
           go-version-file: desktop/go.mod
+          check-latest: true
           cache: false
 
       - name: Package Windows native desktop clients (x64 & arm64)
@@ -198,6 +201,7 @@ jobs:
         uses: actions/setup-go@v6
         with:
           go-version-file: desktop/go.mod
+          check-latest: true
           cache: false
 
       - name: Go vet (desktop darwin)
@@ -209,6 +213,7 @@ jobs:
       - name: Package macOS native GeZi.app (arm64 & x64)
         env:
           GEZI_VERSION: ${{ needs.prepare.outputs.version }}
+          GEZI_MACOS_MIN_VERSION: "13.0"
         run: |
           mkdir -p release-out
 
@@ -230,6 +235,15 @@ jobs:
           for arch in arm64 amd64; do
             OUT_DIR="${PWD}/dist/gezi-webui-v${GEZI_VERSION}-darwin-${arch}"
             GOOS_TARGET=darwin GOARCH_TARGET="${arch}" GEZI_PKG_OUT_DIR="${OUT_DIR}" ./scripts/package.sh
+            BIN="${OUT_DIR}/gezi"
+            EXPECTED_ARCH="${arch}"
+            if [[ "${arch}" == "amd64" ]]; then EXPECTED_ARCH="x86_64"; fi
+            file "${BIN}" | grep -q "Mach-O 64-bit executable ${EXPECTED_ARCH}"
+            ACTUAL_MINOS="$(otool -l "${BIN}" | awk '/cmd LC_BUILD_VERSION/{f=1;next} f && /minos /{print $2; exit}')"
+            if [[ "${ACTUAL_MINOS}" != "13.0" ]]; then
+              echo "ERROR: ${BIN} expected minos=13.0, got ${ACTUAL_MINOS}" >&2
+              exit 1
+            fi
             tar -C "${PWD}/dist" -czf "${PWD}/release-out/gezi-webui-v${GEZI_VERSION}-darwin-${arch}.tar.gz" "gezi-webui-v${GEZI_VERSION}-darwin-${arch}"
           done
           ls -lh release-out/
@@ -253,6 +267,7 @@ jobs:
         uses: actions/setup-go@v6
         with:
           go-version-file: src/go.mod
+          check-latest: true
           cache: false
 
       - name: Package Linux pure Go WebUI bundles (amd64 & arm64)
@@ -377,14 +392,14 @@ jobs:
           | --- | --- | --- |
           | **Windows 10/11 (x64)** | \`GeZi-v${VERSION}-win-x64.zip\` | 双击运行 \`GeZi.exe\`，原生 Win32 + Edge WebView2 + 系统托盘常驻 |
           | **Windows 11 (ARM64)** | \`GeZi-v${VERSION}-win-arm64.zip\` | Windows ARM64 原生桌面版 |
-          | **macOS Apple Silicon (M 系列)** | \`GeZi-v${VERSION}-macos-arm64.zip\` | 解压后将 \`GeZi.app\` 拖入「应用程序」，原生 Cocoa + WebKit + 菜单栏驻留 |
-          | **macOS Intel (x64)** | \`GeZi-v${VERSION}-macos-x64.zip\` | Intel Mac 原生桌面版 |
+          | **macOS Apple Silicon (M 系列)** | \`GeZi-v${VERSION}-macos-arm64.zip\` | macOS 13+，解压后将 \`GeZi.app\` 拖入「应用程序」，原生 Cocoa + WebKit + 菜单栏驻留 |
+          | **macOS Intel (x64)** | \`GeZi-v${VERSION}-macos-x64.zip\` | macOS 13+ Intel Mac 原生桌面版 |
           | **群晖 NAS / Linux Docker 离线导入** | \`gezi-synology-v${VERSION}-linux-amd64.tar.gz\` | 内含 \`FROM scratch\` 离线镜像 \`gezi-web-amd64.tar\` 与 \`docker-compose.yml\` |
           | **纯 Go 命令行 / WebUI 版** | \`gezi-webui-v${VERSION}-<os>-<arch>.*\` | 适合服务器、NAS 裸跑或自定义启动参数 |
 
           > **Docker 在线拉取（如已启用 GHCR）**：\`docker pull ghcr.io/${OWNER_LOWER}/gezi-web:${VERSION}\`
           >
-          > **完整性校验**：下载后可对照 \`SHA256SUMS.txt\` 校验安装包哈希；若 macOS 首次打开提示「无法验证开发者」，请右键 \`GeZi.app\` 选择「打开」或在终端执行 \`xattr -cr /Applications/GeZi.app\`。
+          > **完整性校验与 macOS 首次启动**：下载后可对照 \`SHA256SUMS.txt\` 校验安装包哈希；因社区版采用 ad-hoc 签名未经 Apple 公证，若 macOS 首次打开提示「无法验证开发者」「Apple 无法验证是否包含恶意软件」或「已损坏，无法打开」，请先将 \`GeZi.app\` 移入「应用程序」，再在终端执行 \`xattr -cr /Applications/GeZi.app\` 后打开。
           EOF
 
       - name: Create or update GitHub Release

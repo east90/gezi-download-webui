@@ -5,7 +5,7 @@ set -euo pipefail
 source "$(cd "$(dirname "$0")" && pwd)/env.sh"
 
 DEFAULT_VERSION="$(sed -nE 's/^(var|const) Version = "([^"]*)"/\2/p' "${GEZI_ROOT}/desktop/cmd/gezi-desktop/main.go" | head -n 1)"
-VERSION="${GEZI_VERSION:-${DEFAULT_VERSION:-2.4.4}}"
+VERSION="${GEZI_VERSION:-${DEFAULT_VERSION:-2.4.6}}"
 VERSION="${VERSION#v}"
 GOARCH_TARGET="${GOARCH_TARGET:-$(go env GOARCH)}"
 case "${GOARCH_TARGET}" in
@@ -16,6 +16,27 @@ case "${GOARCH_TARGET}" in
     exit 1
     ;;
 esac
+
+resolve_default_macos_min() {
+  local go_ver minor
+  go_ver="$(go env GOVERSION 2>/dev/null || true)"
+  if [[ "${go_ver}" =~ ^go1\.([0-9]+) ]]; then
+    minor="${BASH_REMATCH[1]}"
+    if (( minor >= 27 )); then
+      echo "13.0"
+      return
+    elif (( minor <= 24 )); then
+      echo "11.0"
+      return
+    else
+      echo "12.0"
+      return
+    fi
+  fi
+  echo "13.0"
+}
+
+MACOS_MIN_VERSION="${GEZI_MACOS_MIN_VERSION:-$(resolve_default_macos_min)}"
 
 APP_BUNDLE="${GEZI_MACOS_APP_PATH:-${GEZI_ROOT}/dist/GeZi.app}"
 ZIP_PATH="${GEZI_MACOS_ZIP_PATH:-}"
@@ -85,14 +106,42 @@ fi
 sips -g format -g pixelWidth "${ICNS_PATH}" >/dev/null
 cp "${ICNS_PATH}" "${RES_DIR}/AppIcon.icns"
 
-echo "2/4 编译原生桌面壳 desktop/cmd/gezi-desktop (v${VERSION}, darwin/${GOARCH_TARGET}, CGO_ENABLED=1, Cocoa + WebKit)..."
+echo "2/4 编译原生桌面壳 desktop/cmd/gezi-desktop (v${VERSION}, darwin/${GOARCH_TARGET}, minOS macOS ${MACOS_MIN_VERSION}, CGO_ENABLED=1, Cocoa + WebKit)..."
 (
   cd "${GEZI_ROOT}/desktop"
-  CGO_ENABLED=1 GOOS=darwin GOARCH="${GOARCH_TARGET}" \
-    CGO_CFLAGS="-arch ${CLANG_ARCH}" CGO_LDFLAGS="-arch ${CLANG_ARCH}" \
-    go build -trimpath -ldflags="-s -w -X main.Version=${VERSION}" -o "${BIN_PATH}" ./cmd/gezi-desktop
+  export MACOSX_DEPLOYMENT_TARGET="${MACOS_MIN_VERSION}"
+  export CGO_ENABLED=1
+  export GOOS=darwin
+  export GOARCH="${GOARCH_TARGET}"
+  if [[ "${GOARCH_TARGET}" == "amd64" ]]; then
+    export GOAMD64=v1
+  fi
+  export CGO_CFLAGS="-arch ${CLANG_ARCH} -mmacosx-version-min=${MACOS_MIN_VERSION}"
+  export CGO_LDFLAGS="-arch ${CLANG_ARCH} -mmacosx-version-min=${MACOS_MIN_VERSION}"
+  go build -trimpath -ldflags="-s -w -X main.Version=${VERSION}" -o "${BIN_PATH}" ./cmd/gezi-desktop
 )
 chmod +x "${BIN_PATH}"
+
+BIN_FILE_INFO="$(file "${BIN_PATH}")"
+if [[ "${BIN_FILE_INFO}" != *"Mach-O 64-bit executable ${CLANG_ARCH}"* ]]; then
+  echo "错误：编译产物架构异常，期望 ${CLANG_ARCH}，实际为：${BIN_FILE_INFO}" >&2
+  exit 1
+fi
+ACTUAL_MINOS="$(otool -l "${BIN_PATH}" | awk '
+  /cmd LC_BUILD_VERSION/ { in_bv=1; next }
+  in_bv && /minos / { print $2; exit }
+  /cmd LC_VERSION_MIN_MACOSX/ { in_vm=1; next }
+  in_vm && /version / { print $2; exit }
+')"
+if [[ -z "${ACTUAL_MINOS}" ]]; then
+  echo "错误：无法从 Mach-O 头解析最低 macOS 版本 (minos)" >&2
+  exit 1
+fi
+if [[ "${ACTUAL_MINOS}" != "${MACOS_MIN_VERSION}" && "${ACTUAL_MINOS}" != "${MACOS_MIN_VERSION}.0" ]]; then
+  echo "错误：Mach-O minos=${ACTUAL_MINOS} 与预期最低 macOS 版本 ${MACOS_MIN_VERSION} 不一致" >&2
+  exit 1
+fi
+echo "    校验通过: ${BIN_FILE_INFO} (minos=${ACTUAL_MINOS})"
 
 echo "3/4 写入 Info.plist..."
 cat > "${CONTENTS_DIR}/Info.plist" <<EOF
@@ -121,7 +170,7 @@ cat > "${CONTENTS_DIR}/Info.plist" <<EOF
   <key>CFBundleVersion</key>
   <string>${VERSION}</string>
   <key>LSMinimumSystemVersion</key>
-  <string>12.0</string>
+  <string>${MACOS_MIN_VERSION}</string>
   <key>NSHighResolutionCapable</key>
   <true/>
   <key>NSPrincipalClass</key>

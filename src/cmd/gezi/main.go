@@ -23,7 +23,7 @@ import (
 )
 
 // Version 为 GeZi-Web 当前构建版本（支持通过 -ldflags "-X main.Version=x.y.z" 覆盖）。
-var Version = "2.4.4"
+var Version = "2.4.6"
 
 func main() {
 	var (

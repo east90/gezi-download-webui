@@ -5,7 +5,7 @@ set -euo pipefail
 source "$(dirname "$0")/env.sh"
 
 DEFAULT_VERSION="$(sed -nE 's/^(var|const) Version = "([^"]*)"/\2/p' "${GEZI_ROOT}/src/cmd/gezi/main.go" | head -n 1)"
-VERSION="${GEZI_VERSION:-${DEFAULT_VERSION:-2.4.4}}"
+VERSION="${GEZI_VERSION:-${DEFAULT_VERSION:-2.4.6}}"
 VERSION="${VERSION#v}"
 GOOS_TARGET="${GOOS_TARGET:-$(go env GOOS)}"
 GOARCH_TARGET="${GOARCH_TARGET:-$(go env GOARCH)}"
@@ -23,8 +23,13 @@ mkdir -p "${OUT_DIR}"
 echo "Building ${PKG_NAME} v${VERSION} (pure Go stdlib, CGO_ENABLED=0)..."
 (
   cd "${GEZI_ROOT}/src"
-  CGO_ENABLED=0 GOOS="${GOOS_TARGET}" GOARCH="${GOARCH_TARGET}" \
-    go build -trimpath -ldflags="-s -w -X main.Version=${VERSION}" -o "${OUT_DIR}/${BIN_NAME}" ./cmd/gezi
+  export CGO_ENABLED=0
+  export GOOS="${GOOS_TARGET}"
+  export GOARCH="${GOARCH_TARGET}"
+  if [[ "${GOARCH_TARGET}" == "amd64" ]]; then
+    export GOAMD64=v1
+  fi
+  go build -trimpath -ldflags="-s -w -X main.Version=${VERSION}" -o "${OUT_DIR}/${BIN_NAME}" ./cmd/gezi
 )
 
 cp "${GEZI_ROOT}/LICENSE" "${OUT_DIR}/LICENSE"

@@ -7,9 +7,9 @@ source "$(dirname "$0")/env.sh"
 OUT_DIR="${GEZI_DOCKER_OUT_DIR:-${GEZI_ROOT}/dist/gezi-synology-amd64}"
 TAR_PATH="${OUT_DIR}/gezi-web-amd64.tar"
 
-# 从 GEZI_VERSION 或 src/cmd/gezi/main.go 提取版本号（兜底 2.4.4）
+# 从 GEZI_VERSION 或 src/cmd/gezi/main.go 提取版本号（兜底 2.4.6）
 DEFAULT_VERSION="$(sed -nE 's/^(var|const) Version = "([^"]*)"/\2/p' "${GEZI_ROOT}/src/cmd/gezi/main.go" | head -n 1)"
-VERSION="${GEZI_VERSION:-${DEFAULT_VERSION:-2.4.4}}"
+VERSION="${GEZI_VERSION:-${DEFAULT_VERSION:-2.4.6}}"
 VERSION="${VERSION#v}"
 
 # 定位宿主机系统根证书束（供 FROM scratch 容器严格校验证书）

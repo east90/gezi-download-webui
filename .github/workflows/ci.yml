@@ -27,6 +27,7 @@ jobs:
         uses: actions/setup-go@v6
         with:
           go-version-file: src/go.mod
+          check-latest: true
           cache: false
 
       - name: Verify gofmt formatting
@@ -57,6 +58,7 @@ jobs:
             cd src
             CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go vet ./...
             CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go vet ./...
+            CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go vet ./...
             CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go vet ./...
             CGO_ENABLED=0 GOOS=windows GOARCH=arm64 go vet ./...
           )
@@ -97,6 +99,7 @@ jobs:
         uses: actions/setup-go@v6
         with:
           go-version-file: desktop/go.mod
+          check-latest: true
           cache: false
 
       - name: Go vet (desktop)
@@ -106,6 +109,8 @@ jobs:
         run: go vet ./...
 
       - name: Package and ad-hoc sign GeZi.app (arm64 & amd64)
+        env:
+          GEZI_MACOS_MIN_VERSION: "13.0"
         run: |
           GOARCH_TARGET=arm64 ./scripts/package-macos-app.sh
           ./dist/GeZi.app/Contents/MacOS/gezi-desktop --version

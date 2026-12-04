@@ -7,7 +7,7 @@ set -euo pipefail
 source "$(cd "$(dirname "$0")" && pwd)/env.sh"
 
 DEFAULT_VERSION="$(sed -nE 's/^(var|const) Version = "([^"]*)"/\2/p' "${GEZI_ROOT}/desktop/cmd/gezi-desktop/main.go" | head -n 1)"
-VERSION="${GEZI_VERSION:-${DEFAULT_VERSION:-2.4.4}}"
+VERSION="${GEZI_VERSION:-${DEFAULT_VERSION:-2.4.6}}"
 VERSION="${VERSION#v}"
 GOARCH_TARGET="${GOARCH_TARGET:-amd64}"
 case "${GOARCH_TARGET}" in
@@ -436,8 +436,13 @@ PY
 echo "2/3 交叉编译 Windows 原生桌面客户端 GeZi.exe (v${VERSION}, GOOS=windows GOARCH=${GOARCH_TARGET} CGO_ENABLED=0, -H=windowsgui)..."
 (
   cd "${GEZI_ROOT}/desktop"
-  CGO_ENABLED=0 GOOS=windows GOARCH="${GOARCH_TARGET}" \
-    go build -trimpath -ldflags="-s -w -H=windowsgui -X main.Version=${VERSION}" -o "${OUT_DIR}/GeZi.exe" ./cmd/gezi-desktop
+  export CGO_ENABLED=0
+  export GOOS=windows
+  export GOARCH="${GOARCH_TARGET}"
+  if [[ "${GOARCH_TARGET}" == "amd64" ]]; then
+    export GOAMD64=v1
+  fi
+  go build -trimpath -ldflags="-s -w -H=windowsgui -X main.Version=${VERSION}" -o "${OUT_DIR}/GeZi.exe" ./cmd/gezi-desktop
 )
 
 # 立即清理临时 .syso，确保 desktop/ 与 src/ 零残留

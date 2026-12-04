@@ -646,7 +646,7 @@
       state.settings = data.settings;
       state.pans = data.pans || [];
 
-      const verLabel = state.version ? `v${state.version}` : 'v2.4.4';
+      const verLabel = state.version ? `v${state.version}` : 'v2.4.6';
       if ($('app-version')) $('app-version').textContent = verLabel;
       if ($('about-version')) $('about-version').textContent = verLabel;
       if ($('about-metric-version')) $('about-metric-version').textContent = verLabel;
