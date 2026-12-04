@@ -19,9 +19,9 @@
 
 ## 🖼️ 界面预览
 
-<p align="center">
-  <img src="docs/screenshots/01-download.png" alt="下载页 - 分享链接解析与我的网盘" width="100%">
-</p>
+| 原生桌面端（macOS / Windows） | 浏览器 WebUI（桌面共存 / NAS / Docker） |
+| :---: | :---: |
+| ![原生桌面端 - 下载页](docs/screenshots/01-download.png) | ![浏览器 WebUI](docs/screenshots/06-webui.png) |
 
 | 任务监控与并发控制 | 四网盘多账号加密管理 |
 | :---: | :---: |
